@@ -44,7 +44,7 @@ export default function FuelPage() {
     protein: { current: 0, target: 150 },
     carbs: { current: 0, target: 266 },
     fats: { current: 0, target: 65 },
-    water: { current: 0, target: 4.0 },
+    water: { current: 0, target: 2.5 },
     sugar: { current: 0, target: 35 },
     fiber: { current: 0, target: 35 },
     activity: {
@@ -121,8 +121,17 @@ export default function FuelPage() {
     }
 
     const isHot = temp === 'hot';
-    const heatSweatMultiplier = isHot ? 1.25 : 1.0; // +25% sweat rate above 25°C
     const heatSodiumMultiplier = isHot ? 1.30 : 1.0; // +30% sodium excretion in heat
+
+    // Hydration Target Formula (69 kg male):
+    // 1. Realistic baseline drinking-water target: 2.5 L/day (accounting for ~0.5–0.7 L from food)
+    // 2. Exercise fluid replacement cleanly from run duration (no double-multiplying heat factors):
+    //    - Mild (<=24°C): 0.45 L per hour of running
+    //    - Hot (>25°C): 0.60 L per hour of running
+    // 3. Safety ceiling: hard ceiling of 4.5 L/day to prevent unsafe overhydration
+    const sweatRate = isHot ? 0.60 : 0.45;
+    const sweatReplacement = sweatHrs * sweatRate;
+    const waterLiters = Math.min(4.5, Math.max(2.5, Math.round((2.5 + sweatReplacement) * 10) / 10));
 
     const calories = baseline + burnKcal;
     const fats = isFast ? 50 : (mode === 'run' && dist > 10
@@ -130,7 +139,6 @@ export default function FuelPage() {
       : 65);
     // Exact macro balance: carbs consume the remaining calories so Protein*4 + Carbs*4 + Fats*9 === calories exactly
     const carbs = Math.round((calories - (protein * 4) - (fats * 9)) / 4);
-    const waterLiters = Math.min(6.0, Number((3.2 + (sweatHrs * 0.65 * heatSweatMultiplier)).toFixed(1)));
     const addedSugarLimit = 40; // Clinical threshold for processed/added sugars
     const sugar = mode === 'run'
       ? Math.min(140, Math.round(35 + sweatHrs * 25))
@@ -149,6 +157,8 @@ export default function FuelPage() {
       sodiumMg,
       burnKcal,
       sweatHrs: Math.round(sweatHrs * 100) / 100,
+      sweatReplacement: Math.round(sweatReplacement * 100) / 100,
+      sweatRate,
       bmr
     };
   };
@@ -335,7 +345,7 @@ export default function FuelPage() {
   };
 
   const syncTimeoutRef = useRef(null);
-  const syncModeToBackend = async (modeId, dist, dur) => {
+  const syncModeToBackend = async (modeId, dist, dur, temp = 'normal') => {
     try {
       await fetch('/api/nutrition-data', {
         method: 'POST',
@@ -344,7 +354,8 @@ export default function FuelPage() {
           action: 'set_mode',
           mode: modeId,
           distance: dist,
-          duration: dur
+          duration: dur,
+          temp: temp
         })
       });
     } catch (err) {
@@ -352,10 +363,10 @@ export default function FuelPage() {
     }
   };
 
-  const debouncedSyncModeToBackend = (modeId, dist, dur, delay = 800) => {
+  const debouncedSyncModeToBackend = (modeId, dist, dur, temp = 'normal', delay = 800) => {
     if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
     syncTimeoutRef.current = setTimeout(() => {
-      syncModeToBackend(modeId, dist, dur);
+      syncModeToBackend(modeId, dist, dur, temp);
     }, delay);
   };
 
@@ -387,11 +398,11 @@ export default function FuelPage() {
     if (dayMode === 'run') {
       const t = calculateSportsScienceTargets({ mode: 'run', dist: runDistance, dur: runDuration, temp: runTemp, profile: updated });
       applyTargetsToState(t);
-      syncModeToBackend('run', runDistance, runDuration);
+      syncModeToBackend('run', runDistance, runDuration, runTemp);
     } else {
       const t = calculateSportsScienceTargets({ mode: dayMode, profile: updated });
       applyTargetsToState(t);
-      syncModeToBackend(dayMode, 0, 0);
+      syncModeToBackend(dayMode, 0, 0, 'normal');
     }
   };
 
@@ -400,11 +411,11 @@ export default function FuelPage() {
     if (mode.id === 'run') {
       const t = calculateSportsScienceTargets({ mode: 'run', dist: runDistance, dur: runDuration, temp: runTemp, profile: athleteProfile });
       applyTargetsToState(t);
-      syncModeToBackend('run', runDistance, runDuration);
+      syncModeToBackend('run', runDistance, runDuration, runTemp);
     } else {
       const t = calculateSportsScienceTargets({ mode: mode.id, profile: athleteProfile });
       applyTargetsToState(t);
-      syncModeToBackend(mode.id, 0, 0);
+      syncModeToBackend(mode.id, 0, 0, 'normal');
     }
   };
 
@@ -419,7 +430,7 @@ export default function FuelPage() {
 
     const t = calculateSportsScienceTargets({ mode: 'run', dist, dur, temp, profile: athleteProfile });
     applyTargetsToState(t);
-    debouncedSyncModeToBackend('run', dist, dur, 800);
+    debouncedSyncModeToBackend('run', dist, dur, temp, 800);
   };
 
   const fetchLiveFeed = async () => {
@@ -546,6 +557,11 @@ export default function FuelPage() {
   }, []);
 
   // Energy & Deficit/Surplus Calculations
+  const currentTargets = dayMode === 'run'
+    ? calculateSportsScienceTargets({ mode: 'run', dist: runDistance, dur: runDuration, temp: runTemp, profile: athleteProfile })
+    : calculateSportsScienceTargets({ mode: dayMode, profile: athleteProfile });
+  const isHighSweat = (currentTargets.sweatReplacement || 0) > 1.0;
+  const isWaterCapped = data.water.target >= 4.5;
   const tdeeTarget = data.calories.target || 2250;
   const foodConsumed = data.calories.current || 0;
   const activeBurn = data.activity.caloriesBurned || 0;
@@ -834,10 +850,27 @@ export default function FuelPage() {
             <div className="flex items-center gap-3 p-2">
               <span className="w-3.5 h-3.5 rounded-full bg-[#007aff] flex-shrink-0" />
               <div>
-                <span className="text-[11px] text-neutral-400 uppercase font-mono block">Water ({data.water.target}L)</span>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] text-neutral-400 uppercase font-mono block">Water ({data.water.target}L)</span>
+                  {isWaterCapped && (
+                    <span className="text-[9px] font-mono px-1.5 py-0.5 rounded-md bg-sky-500/10 text-sky-600 dark:text-sky-400 font-bold border border-sky-500/20" title="Hard safety ceiling of 4.5 L/day applied">
+                      Safe Cap
+                    </span>
+                  )}
+                  {isHighSweat && (
+                    <span className="text-[9px] font-mono px-1.5 py-0.5 rounded-md bg-amber-500/10 text-amber-600 dark:text-amber-400 font-bold border border-amber-500/20" title="Sweat loss > 1.0L: pair fluids with sodium/electrolytes">
+                      +Electrolytes
+                    </span>
+                  )}
+                </div>
                 <span className="text-xs font-bold font-mono text-neutral-900 dark:text-white">
                   {data.water.current} / {data.water.target} L ({Math.round((data.water.current / (data.water.target || 1)) * 100)}%)
                 </span>
+                {isHighSweat && (
+                  <span className="text-[10px] text-amber-500 font-medium block mt-0.5">
+                    💡 High sweat (~{currentTargets.sweatReplacement}L): pair fluids with electrolytes
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -1018,7 +1051,7 @@ export default function FuelPage() {
                       />
                     </div>
                     <span className="text-[10px] text-neutral-400 font-mono block">
-                      Sweat Time: {(runDuration / 60).toFixed(2)} hrs (~{((runDuration / 60) * 0.65).toFixed(2)}L fluid)
+                      Sweat Time: {(runDuration / 60).toFixed(2)} hrs (~{((runDuration / 60) * (runTemp === 'hot' ? 0.60 : 0.45)).toFixed(2)}L fluid @ {runTemp === 'hot' ? '0.60 L/hr' : '0.45 L/hr'})
                     </span>
                   </div>
 
@@ -1053,9 +1086,18 @@ export default function FuelPage() {
                       </button>
                     </div>
                     <span className="text-[10px] text-neutral-400 font-mono block">
-                      {runTemp === 'hot' ? '+25% sweat rate & +30% sodium excretion compensation' : 'Baseline sweat & electrolyte dynamics'}
+                      {runTemp === 'hot' ? 'Hot (>25°C): 0.60 L/hr sweat rate (+30% sodium excretion compensation)' : 'Mild (≤24°C): 0.45 L/hr sweat rate'}
                     </span>
                   </div>
+
+                  {((runDuration / 60) * (runTemp === 'hot' ? 0.60 : 0.45)) > 1.0 && (
+                    <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-start gap-2 text-[11px] text-amber-700 dark:text-amber-300">
+                      <span className="text-sm select-none">🧂</span>
+                      <div className="leading-snug">
+                        <span className="font-bold">Electrolyte Balance Reminder:</span> Sweat replacement exceeds 1.0L (~{((runDuration / 60) * (runTemp === 'hot' ? 0.60 : 0.45)).toFixed(2)}L fluid loss). Pair fluid intake with sodium & electrolytes to prevent hyponatremia.
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             </motion.div>

@@ -12,7 +12,7 @@ const DAILY_TARGETS = {
   fats: 70,
   fiber: 38,
   sugar: 35,
-  waterLiters: 4.0,
+  waterLiters: 2.5,
   // Electrolytes
   sodiumMg: 3500,
   potassiumMg: 4700,
@@ -30,7 +30,7 @@ const DAILY_TARGETS = {
 };
 
 // Base + Delta Dynamic Targets Engine (69 kg Marathon Runner)
-function calculateDayTargets({ mode = 'run', distanceKm = 10, durationMin = 60, weightKg = 69 }) {
+function calculateDayTargets({ mode = 'run', distanceKm = 10, durationMin = 60, weightKg = 69, temp = 'normal' }) {
   let burnKcal = 0;
   let sweatHrs = 0;
   const isFast = mode === 'rest';
@@ -60,7 +60,18 @@ function calculateDayTargets({ mode = 'run', distanceKm = 10, durationMin = 60, 
     ? Math.min(85, Math.round(65 + (distanceKm - 10) * 1.5))
     : 65);
   const carbs = Math.round((calories - (protein * 4) - (fats * 9)) / 4);
-  const hydroLiters = Math.min(6.0, Number((3.2 + sweatHrs * 0.65).toFixed(1)));
+
+  // Hydration Target Formula (69 kg male):
+  // 1. Realistic baseline drinking-water target: 2.5 L/day (accounting for ~0.5–0.7 L from food)
+  // 2. Exercise fluid replacement cleanly from run duration (no double-multiplying heat factors):
+  //    - Mild (<=24°C): 0.45 L per hour of running
+  //    - Hot (>25°C): 0.60 L per hour of running
+  // 3. Safety ceiling: hard ceiling of 4.5 L/day to prevent unsafe overhydration
+  const isHot = temp === 'hot';
+  const sweatRate = isHot ? 0.60 : 0.45;
+  const sweatReplacement = sweatHrs * sweatRate;
+  const hydroLiters = Math.min(4.5, Math.max(2.5, Math.round((2.5 + sweatReplacement) * 10) / 10));
+
   const sugar = mode === 'run'
     ? Math.min(140, Math.round(35 + sweatHrs * 25))
     : (isFast ? 25 : 35);
@@ -72,6 +83,8 @@ function calculateDayTargets({ mode = 'run', distanceKm = 10, durationMin = 60, 
     durationMin: parseFloat(durationMin) || 60,
     burnKcal,
     sweatHrs: Math.round(sweatHrs * 100) / 100,
+    sweatReplacement: Math.round(sweatReplacement * 100) / 100,
+    sweatRate,
     calories,
     protein,
     carbs,
@@ -406,7 +419,8 @@ export default async function handler(req, res) {
         const mode = (body.mode || "run").toLowerCase();
         const dist = parseFloat(body.distance) || 0;
         const dur = parseFloat(body.duration) || 0;
-        const rawMsg = `[DAY_MODE: mode=${mode}, dist=${dist}, dur=${dur}]`;
+        const temp = (body.temp || "normal").toLowerCase();
+        const rawMsg = `[DAY_MODE: mode=${mode}, dist=${dist}, dur=${dur}, temp=${temp}]`;
 
         await fetch(GOOGLE_SCRIPT_URL, {
           method: "POST",
@@ -430,8 +444,8 @@ export default async function handler(req, res) {
           })
         });
 
-        const targets = calculateDayTargets({ mode, distanceKm: dist, durationMin: dur });
-        return res.status(200).json({ success: true, mode, distance: dist, duration: dur, targets });
+        const targets = calculateDayTargets({ mode, distanceKm: dist, durationMin: dur, temp });
+        return res.status(200).json({ success: true, mode, distance: dist, duration: dur, temp, targets });
       }
 
       const target = (body.target || "").trim();
@@ -542,14 +556,15 @@ export default async function handler(req, res) {
         }
 
         // 4.2 Parse Day Mode (Base + Delta Training Target Engine)
-        const modeMatch = rawMsg.match(/\[DAY_MODE:\s*mode=([^,\s]*),\s*dist=([^,\s]*),\s*dur=([^\]\s]*)\]/i);
+        const modeMatch = rawMsg.match(/\[DAY_MODE:\s*mode=([^,\s]*),\s*dist=([^,\s]*),\s*dur=([^,\s\]]*)(?:,\s*temp=([^\]\s]*))?\]/i);
         if (modeMatch) {
           const rawTimestamp = r["Timestamp"] || r.timestamp || r["Date"] || r.date || r[" "] || Object.values(r)[0] || "";
           const rowDate = normalizeToISTDateStr(rawTimestamp);
           dailyModeMap[rowDate] = {
             mode: modeMatch[1],
             distance: parseFloat(modeMatch[2]) || 0,
-            duration: parseFloat(modeMatch[3]) || 0
+            duration: parseFloat(modeMatch[3]) || 0,
+            temp: modeMatch[4] || 'normal'
           };
           continue;
         }
@@ -866,11 +881,12 @@ export default async function handler(req, res) {
       endStr: weekRange.endStr
     };
 
-    const todayMode = dailyModeMap[todayStr] || { mode: "run", distance: 10, duration: 60 };
+    const todayMode = dailyModeMap[todayStr] || { mode: "run", distance: 10, duration: 60, temp: "normal" };
     const dynamicTargets = calculateDayTargets({
       mode: todayMode.mode,
       distanceKm: todayMode.distance,
       durationMin: todayMode.duration,
+      temp: todayMode.temp || "normal",
       weightKg: 69
     });
 

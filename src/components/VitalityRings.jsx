@@ -4,7 +4,7 @@ import { motion } from 'framer-motion';
 export default function VitalityRings({
   calories = { current: 2140, target: 2800 },
   protein = { current: 123, target: 150 },
-  water = { current: 3.1, target: 4.0 },
+  water = { current: 3.1, target: 2.5 },
   size = 140
 }) {
   const strokeWidth = 11;

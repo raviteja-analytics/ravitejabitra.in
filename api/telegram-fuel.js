@@ -18,7 +18,7 @@ const DAILY_TARGETS = {
   fats: 70,
   fiber: 38,
   sugar: 35,
-  waterLiters: 4.0,
+  waterLiters: 2.5,
   sodiumMg: 3500,
   potassiumMg: 4700,
   magnesiumMg: 420,
@@ -70,7 +70,7 @@ function normalizeToISTDateStr(val) {
 }
 
 // Base + Delta Dynamic Targets Engine (69 kg Runner, 1644 BMR + 350 NEAT baseline)
-function calculateDayTargets({ mode = 'run', distanceKm = 10, durationMin = 60, weightKg = 69 }) {
+function calculateDayTargets({ mode = 'run', distanceKm = 10, durationMin = 60, weightKg = 69, temp = 'normal' }) {
   let burnKcal = 0;
   let sweatHrs = 0;
   const isFast = mode === 'rest';
@@ -100,7 +100,18 @@ function calculateDayTargets({ mode = 'run', distanceKm = 10, durationMin = 60, 
     ? Math.min(85, Math.round(65 + (distanceKm - 10) * 1.5))
     : 65);
   const carbs = Math.round((calories - (protein * 4) - (fats * 9)) / 4);
-  const hydroLiters = Math.min(6.0, Number((3.2 + sweatHrs * 0.65).toFixed(1)));
+
+  // Hydration Target Formula (69 kg male):
+  // 1. Realistic baseline drinking-water target: 2.5 L/day (accounting for ~0.5–0.7 L from food)
+  // 2. Exercise fluid replacement cleanly from run duration (no double-multiplying heat factors):
+  //    - Mild (<=24°C): 0.45 L per hour of running
+  //    - Hot (>25°C): 0.60 L per hour of running
+  // 3. Safety ceiling: hard ceiling of 4.5 L/day to prevent unsafe overhydration
+  const isHot = temp === 'hot';
+  const sweatRate = isHot ? 0.60 : 0.45;
+  const sweatReplacement = sweatHrs * sweatRate;
+  const hydroLiters = Math.min(4.5, Math.max(2.5, Math.round((2.5 + sweatReplacement) * 10) / 10));
+
   const sugar = mode === 'run'
     ? Math.min(140, Math.round(35 + sweatHrs * 25))
     : (isFast ? 25 : 35);
@@ -112,6 +123,8 @@ function calculateDayTargets({ mode = 'run', distanceKm = 10, durationMin = 60, 
     durationMin: parseFloat(durationMin) || 60,
     burnKcal,
     sweatHrs: Math.round(sweatHrs * 100) / 100,
+    sweatReplacement: Math.round(sweatReplacement * 100) / 100,
+    sweatRate,
     calories,
     protein,
     carbs,
