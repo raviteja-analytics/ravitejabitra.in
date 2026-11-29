@@ -30,7 +30,7 @@ const DAILY_TARGETS = {
 };
 
 // Base + Delta Dynamic Targets Engine (69 kg Marathon Runner)
-function calculateDayTargets({ mode = 'run', distanceKm = 10, durationMin = 60, weightKg = 69, temp = 'normal' }) {
+function calculateDayTargets({ mode = 'run', distanceKm = 10, durationMin = 60, weightKg = 69, temp = 'normal', watchActiveBurn = 0 }) {
   let burnKcal = 0;
   let sweatHrs = 0;
   const isFast = mode === 'rest';
@@ -53,13 +53,25 @@ function calculateDayTargets({ mode = 'run', distanceKm = 10, durationMin = 60, 
     sweatHrs = dur / 60;
   }
 
-  // Exact sports science baseline: BMR (1644) + NEAT (350) = 1994 kcal for all days
-  const baseline = 1994;
-  const calories = (isFast ? 1994 : baseline) + burnKcal;
+  // Clinical Mifflin-St Jeor BMR for male, 29y, 172cm, 69kg:
+  // (10 * 69) + (6.25 * 172) - (5 * 29) + 5 = 1625 kcal/day
+  const bmr = 1625;
+  const neat = 350;
+
+  // Physiological Energy Balance (No Double-Counting NEAT):
+  // State A — Watch Active Burn logged via Telegram (watchActiveBurn > 0):
+  //   Watch is worn 24/7 so it already measured NEAT + workouts. Total Target = BMR + watchActiveBurn.
+  // State B — No Watch Burn logged yet (watchActiveBurn == 0):
+  //   Total Target = BMR (1625) + Default NEAT (350) + Mode Workout Burn.
+  const hasWatchBurn = parseFloat(watchActiveBurn) > 0;
+  const calories = hasWatchBurn
+    ? (bmr + Math.round(parseFloat(watchActiveBurn)))
+    : (bmr + neat + burnKcal);
+
   const fats = isFast ? 50 : (mode === 'run' && distanceKm > 10
     ? Math.min(85, Math.round(65 + (distanceKm - 10) * 1.5))
     : 65);
-  const carbs = Math.round((calories - (protein * 4) - (fats * 9)) / 4);
+  const carbs = Math.max(0, Math.round((calories - (protein * 4) - (fats * 9)) / 4));
 
   // Hydration Target Formula (69 kg male):
   // 1. Realistic baseline drinking-water target: 2.5 L/day (accounting for ~0.5–0.7 L from food)
@@ -420,6 +432,7 @@ export default async function handler(req, res) {
         const dist = parseFloat(body.distance) || 0;
         const dur = parseFloat(body.duration) || 0;
         const temp = (body.temp || "normal").toLowerCase();
+        const watchActiveBurn = parseFloat(body.watchActiveBurn) || 0;
         const rawMsg = `[DAY_MODE: mode=${mode}, dist=${dist}, dur=${dur}, temp=${temp}]`;
 
         await fetch(GOOGLE_SCRIPT_URL, {
@@ -444,7 +457,7 @@ export default async function handler(req, res) {
           })
         });
 
-        const targets = calculateDayTargets({ mode, distanceKm: dist, durationMin: dur, temp });
+        const targets = calculateDayTargets({ mode, distanceKm: dist, durationMin: dur, temp, watchActiveBurn });
         return res.status(200).json({ success: true, mode, distance: dist, duration: dur, temp, targets });
       }
 
@@ -887,7 +900,8 @@ export default async function handler(req, res) {
       distanceKm: todayMode.distance,
       durationMin: todayMode.duration,
       temp: todayMode.temp || "normal",
-      weightKg: 69
+      weightKg: 69,
+      watchActiveBurn: todayAct.caloriesBurned || 0
     });
 
     return res.status(200).json({

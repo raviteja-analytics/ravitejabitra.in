@@ -26,13 +26,21 @@ export default function FuelPage() {
   const [athleteProfile, setAthleteProfile] = useState(() => {
     try {
       const saved = localStorage.getItem('athlete_profile');
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed.age === 26 && parsed.heightCm === 175) {
+          parsed.age = 29;
+          parsed.heightCm = 172;
+          localStorage.setItem('athlete_profile', JSON.stringify(parsed));
+        }
+        return parsed;
+      }
     } catch (e) {}
     return {
       gender: 'male',
-      age: 26,
+      age: 29,
       weightKg: 69,
-      heightCm: 175
+      heightCm: 172
     };
   });
 
@@ -74,8 +82,8 @@ export default function FuelPage() {
   // Clinical Mifflin-St Jeor BMR Equation + Dynamic NEAT
   const calculateExactBMR = (profile = athleteProfile) => {
     const w = parseFloat(profile.weightKg) || 69;
-    const h = parseFloat(profile.heightCm) || 175;
-    const a = parseFloat(profile.age) || 26;
+    const h = parseFloat(profile.heightCm) || 172;
+    const a = parseFloat(profile.age) || 29;
     const isMale = profile.gender !== 'female';
 
     // Mifflin-St Jeor:
@@ -90,13 +98,19 @@ export default function FuelPage() {
   const baselineTDEE = bmrValue + neatValue;
 
   // Single Source of Truth for Dynamic Daily Nutrition Targets
-  const calculateSportsScienceTargets = ({ mode, dist = runDistance, dur = runDuration, temp = runTemp, profile = athleteProfile }) => {
+  const calculateSportsScienceTargets = ({
+    mode,
+    dist = runDistance,
+    dur = runDuration,
+    temp = runTemp,
+    profile = athleteProfile,
+    watchBurn = data?.activity?.caloriesBurned || 0
+  }) => {
     let burnKcal = 0;
     let sweatHrs = 0;
     const isFast = mode === 'rest';
     const weightKg = parseFloat(profile.weightKg) || 69;
     const bmr = calculateExactBMR(profile);
-    const baseline = bmr + neatValue; // 24-hr BMR + NEAT for all modes
 
     const protein = isFast 
       ? Math.round(weightKg * 1.8) // 1.8g/kg on rest days
@@ -133,12 +147,23 @@ export default function FuelPage() {
     const sweatReplacement = sweatHrs * sweatRate;
     const waterLiters = Math.min(4.5, Math.max(2.5, Math.round((2.5 + sweatReplacement) * 10) / 10));
 
-    const calories = baseline + burnKcal;
+    // Physiological Energy Balance (No Double-Counting NEAT):
+    // State A — Watch Active Burn logged via Telegram (watchBurn > 0):
+    //   Do NOT add the fixed 350 kcal NEAT (since the watch already measured it).
+    //   Total Daily Target (TDEE) = BMR (1625) + watch_active_burn
+    // State B — No Watch Burn logged yet (watchBurn == 0):
+    //   Fall back to selected Day Mode estimate:
+    //   Total Daily Target (TDEE) = BMR (1625) + Default NEAT (350) + Mode Workout Burn
+    const hasWatchBurn = parseFloat(watchBurn) > 0;
+    const calories = hasWatchBurn
+      ? (bmr + Math.round(parseFloat(watchBurn)))
+      : (bmr + neatValue + burnKcal);
+
     const fats = isFast ? 50 : (mode === 'run' && dist > 10
       ? Math.min(85, Math.round(65 + (dist - 10) * 1.5))
       : 65);
     // Exact macro balance: carbs consume the remaining calories so Protein*4 + Carbs*4 + Fats*9 === calories exactly
-    const carbs = Math.round((calories - (protein * 4) - (fats * 9)) / 4);
+    const carbs = Math.max(0, Math.round((calories - (protein * 4) - (fats * 9)) / 4));
     const addedSugarLimit = 40; // Clinical threshold for processed/added sugars
     const sugar = mode === 'run'
       ? Math.min(140, Math.round(35 + sweatHrs * 25))
@@ -159,7 +184,9 @@ export default function FuelPage() {
       sweatHrs: Math.round(sweatHrs * 100) / 100,
       sweatReplacement: Math.round(sweatReplacement * 100) / 100,
       sweatRate,
-      bmr
+      bmr,
+      hasWatchBurn,
+      watchBurn: hasWatchBurn ? Math.round(parseFloat(watchBurn)) : 0
     };
   };
 
@@ -168,10 +195,10 @@ export default function FuelPage() {
       id: 'rest', 
       label: 'Rest / Recovery', 
       icon: '🧘', 
-      calories: calculateSportsScienceTargets({ mode: 'rest' }).calories, 
-      protein: calculateSportsScienceTargets({ mode: 'rest' }).protein, 
-      carbs: calculateSportsScienceTargets({ mode: 'rest' }).carbs, 
-      fats: calculateSportsScienceTargets({ mode: 'rest' }).fats, 
+      calories: calculateSportsScienceTargets({ mode: 'rest', watchBurn: 0 }).calories, 
+      protein: calculateSportsScienceTargets({ mode: 'rest', watchBurn: 0 }).protein, 
+      carbs: calculateSportsScienceTargets({ mode: 'rest', watchBurn: 0 }).carbs, 
+      fats: calculateSportsScienceTargets({ mode: 'rest', watchBurn: 0 }).fats, 
       bmr: bmrValue, 
       burn: 0 
     },
@@ -179,33 +206,33 @@ export default function FuelPage() {
       id: 'run', 
       label: 'Run (Custom)', 
       icon: '🏃', 
-      calories: calculateSportsScienceTargets({ mode: 'run' }).calories, 
-      protein: calculateSportsScienceTargets({ mode: 'run' }).protein, 
-      carbs: calculateSportsScienceTargets({ mode: 'run' }).carbs, 
-      fats: calculateSportsScienceTargets({ mode: 'run' }).fats, 
-      bmr: baselineTDEE, 
-      burn: Math.round(runDistance * athleteProfile.weightKg * 1.0) 
+      calories: calculateSportsScienceTargets({ mode: 'run', watchBurn: 0 }).calories, 
+      protein: calculateSportsScienceTargets({ mode: 'run', watchBurn: 0 }).protein, 
+      carbs: calculateSportsScienceTargets({ mode: 'run', watchBurn: 0 }).carbs, 
+      fats: calculateSportsScienceTargets({ mode: 'run', watchBurn: 0 }).fats, 
+      bmr: bmrValue, 
+      burn: Math.round(runDistance * (parseFloat(athleteProfile.weightKg) || 69) * 1.0) 
     },
     { 
       id: 'strength_upper', 
       label: 'Strength Upper', 
       icon: '🏋️', 
-      calories: calculateSportsScienceTargets({ mode: 'strength_upper' }).calories, 
-      protein: calculateSportsScienceTargets({ mode: 'strength_upper' }).protein, 
-      carbs: calculateSportsScienceTargets({ mode: 'strength_upper' }).carbs, 
-      fats: calculateSportsScienceTargets({ mode: 'strength_upper' }).fats, 
-      bmr: baselineTDEE, 
+      calories: calculateSportsScienceTargets({ mode: 'strength_upper', watchBurn: 0 }).calories, 
+      protein: calculateSportsScienceTargets({ mode: 'strength_upper', watchBurn: 0 }).protein, 
+      carbs: calculateSportsScienceTargets({ mode: 'strength_upper', watchBurn: 0 }).carbs, 
+      fats: calculateSportsScienceTargets({ mode: 'strength_upper', watchBurn: 0 }).fats, 
+      bmr: bmrValue, 
       burn: 250 
     },
     { 
       id: 'strength_legs', 
       label: 'Strength Legs', 
       icon: '🦵', 
-      calories: calculateSportsScienceTargets({ mode: 'strength_legs' }).calories, 
-      protein: calculateSportsScienceTargets({ mode: 'strength_legs' }).protein, 
-      carbs: calculateSportsScienceTargets({ mode: 'strength_legs' }).carbs, 
-      fats: calculateSportsScienceTargets({ mode: 'strength_legs' }).fats, 
-      bmr: baselineTDEE, 
+      calories: calculateSportsScienceTargets({ mode: 'strength_legs', watchBurn: 0 }).calories, 
+      protein: calculateSportsScienceTargets({ mode: 'strength_legs', watchBurn: 0 }).protein, 
+      carbs: calculateSportsScienceTargets({ mode: 'strength_legs', watchBurn: 0 }).carbs, 
+      fats: calculateSportsScienceTargets({ mode: 'strength_legs', watchBurn: 0 }).fats, 
+      bmr: bmrValue, 
       burn: 380 
     }
   ];
@@ -347,6 +374,7 @@ export default function FuelPage() {
   const syncTimeoutRef = useRef(null);
   const syncModeToBackend = async (modeId, dist, dur, temp = 'normal') => {
     try {
+      const watchBurn = data?.activity?.caloriesBurned || 0;
       await fetch('/api/nutrition-data', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -355,7 +383,8 @@ export default function FuelPage() {
           mode: modeId,
           distance: dist,
           duration: dur,
-          temp: temp
+          temp: temp,
+          watchActiveBurn: watchBurn
         })
       });
     } catch (err) {
@@ -394,13 +423,14 @@ export default function FuelPage() {
       localStorage.setItem('athlete_profile', JSON.stringify(updated));
     } catch (e) {}
 
+    const watchBurn = data?.activity?.caloriesBurned || 0;
     // Instantly recalculate current day mode targets with new physiological profile
     if (dayMode === 'run') {
-      const t = calculateSportsScienceTargets({ mode: 'run', dist: runDistance, dur: runDuration, temp: runTemp, profile: updated });
+      const t = calculateSportsScienceTargets({ mode: 'run', dist: runDistance, dur: runDuration, temp: runTemp, profile: updated, watchBurn });
       applyTargetsToState(t);
       syncModeToBackend('run', runDistance, runDuration, runTemp);
     } else {
-      const t = calculateSportsScienceTargets({ mode: dayMode, profile: updated });
+      const t = calculateSportsScienceTargets({ mode: dayMode, profile: updated, watchBurn });
       applyTargetsToState(t);
       syncModeToBackend(dayMode, 0, 0, 'normal');
     }
@@ -408,12 +438,13 @@ export default function FuelPage() {
 
   const handleDayModeChange = (mode) => {
     setDayMode(mode.id);
+    const watchBurn = data?.activity?.caloriesBurned || 0;
     if (mode.id === 'run') {
-      const t = calculateSportsScienceTargets({ mode: 'run', dist: runDistance, dur: runDuration, temp: runTemp, profile: athleteProfile });
+      const t = calculateSportsScienceTargets({ mode: 'run', dist: runDistance, dur: runDuration, temp: runTemp, profile: athleteProfile, watchBurn });
       applyTargetsToState(t);
       syncModeToBackend('run', runDistance, runDuration, runTemp);
     } else {
-      const t = calculateSportsScienceTargets({ mode: mode.id, profile: athleteProfile });
+      const t = calculateSportsScienceTargets({ mode: mode.id, profile: athleteProfile, watchBurn });
       applyTargetsToState(t);
       syncModeToBackend(mode.id, 0, 0, 'normal');
     }
@@ -428,7 +459,8 @@ export default function FuelPage() {
     if (newDur !== undefined) setRunDuration(newDur);
     if (newTemp !== undefined) setRunTemp(newTemp);
 
-    const t = calculateSportsScienceTargets({ mode: 'run', dist, dur, temp, profile: athleteProfile });
+    const watchBurn = data?.activity?.caloriesBurned || 0;
+    const t = calculateSportsScienceTargets({ mode: 'run', dist, dur, temp, profile: athleteProfile, watchBurn });
     applyTargetsToState(t);
     debouncedSyncModeToBackend('run', dist, dur, temp, 800);
   };
@@ -463,13 +495,15 @@ export default function FuelPage() {
           if (json.todayMode.duration) setRunDuration(activeDur);
         }
 
+        const watchBurn = act.caloriesBurned || 0;
         // Single Source of Truth for targets: compute using exact clinical sports science engine
         const dynamicTargets = calculateSportsScienceTargets({
           mode: activeMode,
           dist: activeDist,
           dur: activeDur,
           temp: runTemp,
-          profile: athleteProfile
+          profile: athleteProfile,
+          watchBurn: watchBurn
         });
 
         const mappedTimeline = logs.map((log, idx) => ({
@@ -557,14 +591,15 @@ export default function FuelPage() {
   }, []);
 
   // Energy & Deficit/Surplus Calculations
+  const activeBurn = data.activity.caloriesBurned || 0;
+  const hasWatchBurn = activeBurn > 0;
   const currentTargets = dayMode === 'run'
-    ? calculateSportsScienceTargets({ mode: 'run', dist: runDistance, dur: runDuration, temp: runTemp, profile: athleteProfile })
-    : calculateSportsScienceTargets({ mode: dayMode, profile: athleteProfile });
+    ? calculateSportsScienceTargets({ mode: 'run', dist: runDistance, dur: runDuration, temp: runTemp, profile: athleteProfile, watchBurn: activeBurn })
+    : calculateSportsScienceTargets({ mode: dayMode, profile: athleteProfile, watchBurn: activeBurn });
   const isHighSweat = (currentTargets.sweatReplacement || 0) > 1.0;
   const isWaterCapped = data.water.target >= 4.5;
-  const tdeeTarget = data.calories.target || 2250;
+  const tdeeTarget = data.calories.target || currentTargets.calories;
   const foodConsumed = data.calories.current || 0;
-  const activeBurn = data.activity.caloriesBurned || 0;
   const remainingToTarget = Math.max(0, tdeeTarget - foodConsumed);
   const netEnergyBalance = foodConsumed - tdeeTarget;
   const isDeficit = netEnergyBalance < 0;
@@ -683,7 +718,11 @@ export default function FuelPage() {
                   <span className="font-extrabold text-rose-500 bg-rose-500/10 px-2.5 py-1 rounded-xl">
                     {bmrValue.toLocaleString()} kcal/day
                   </span>
-                  <span className="text-neutral-400 hidden sm:inline">(+350 NEAT = {baselineTDEE} TDEE)</span>
+                  <span className="text-neutral-400 hidden sm:inline">
+                    {hasWatchBurn 
+                      ? `(+${activeBurn.toLocaleString()} Watch Burn = ${bmrValue + activeBurn} TDEE)`
+                      : `(+350 NEAT = ${baselineTDEE} Base TDEE)`}
+                  </span>
                 </div>
               </div>
 
@@ -910,13 +949,29 @@ export default function FuelPage() {
               <span className="text-[10px] text-neutral-400 block mt-0.5">Left to eat to hit target</span>
             </div>
 
-            {/* 3. Active Workout Burn */}
+            {/* 3. Active Workout / Watch Burn */}
             <div className="p-3.5 rounded-2xl bg-neutral-50 dark:bg-neutral-900 border border-neutral-100 dark:border-neutral-800">
-              <span className="text-[10px] font-mono uppercase text-neutral-400 block">Active Workout Burn</span>
-              <span className="text-lg font-black font-mono text-orange-500 block mt-0.5">
-                {activeBurn.toLocaleString()} <span className="text-xs font-normal">kcal</span>
+              <span className="text-[10px] font-mono uppercase text-neutral-400 block flex items-center justify-between">
+                <span>{hasWatchBurn ? 'Watch Active Burn' : 'Estimated Active Burn'}</span>
+                {hasWatchBurn ? (
+                  <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-bold border border-emerald-500/20">
+                    Watch Synced
+                  </span>
+                ) : (
+                  <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-600 dark:text-amber-400 font-bold border border-amber-500/20">
+                    Mode Plan
+                  </span>
+                )}
               </span>
-              <span className="text-[10px] text-neutral-400 block mt-0.5">Exercise energy expenditure</span>
+              <span className="text-lg font-black font-mono text-orange-500 block mt-0.5">
+                {(hasWatchBurn ? activeBurn : (neatValue + currentTargets.burnKcal)).toLocaleString()}{' '}
+                <span className="text-xs font-normal">kcal</span>
+              </span>
+              <span className="text-[10px] text-neutral-400 block mt-0.5">
+                {hasWatchBurn
+                  ? 'Workouts + daily movement (NEAT)'
+                  : 'NEAT (350) + Mode Workout • Send watch burn to override'}
+              </span>
             </div>
 
             {/* 4. Real Deficit / Surplus Status */}
@@ -932,9 +987,17 @@ export default function FuelPage() {
           </div>
 
           <div className="mt-3.5 p-3 rounded-2xl bg-neutral-100/70 dark:bg-neutral-900/60 border border-neutral-200/50 dark:border-neutral-800/80 flex items-start gap-2.5 text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
-            <Info className="w-4 h-4 text-sky-500 flex-shrink-0 mt-0.5" />
+            <Info className={`w-4 h-4 flex-shrink-0 mt-0.5 ${hasWatchBurn ? 'text-emerald-500' : 'text-sky-500'}`} />
             <span>
-              <b>How BMR is calculated:</b> Using the clinical <b>Mifflin-St Jeor equation</b> for your profile ({athleteProfile.gender}, {athleteProfile.age}y, {athleteProfile.heightCm}cm, {athleteProfile.weightKg}kg), your body burns exactly <b>{bmrValue} kcal/day</b> at rest purely for breathing, organ function, and cellular metabolism, plus <b>350 kcal</b> for non-exercise movement (NEAT). Your day mode target ({tdeeTarget} kcal) factors this baseline with zero guesswork.
+              {hasWatchBurn ? (
+                <>
+                  <b>How Energy Balance is calculated (Watch-Synced):</b> Using the clinical <b>Mifflin-St Jeor equation</b> for your profile ({athleteProfile.gender}, {athleteProfile.age}y, {athleteProfile.heightCm}cm, {athleteProfile.weightKg}kg), <b>{bmrValue} kcal/day</b> covers resting organ function (BMR). Because you wear your smartwatch 24/7, its logged Active Burn (<b>{activeBurn.toLocaleString()} kcal</b>) covers all daily movement (NEAT + workouts), so <b>Total Burn = BMR ({bmrValue} kcal) + Watch Active Burn ({activeBurn.toLocaleString()} kcal) = {tdeeTarget.toLocaleString()} kcal</b> with <b>zero double-counting</b>.
+                </>
+              ) : (
+                <>
+                  <b>How BMR is calculated (Estimated Mode):</b> Using the clinical <b>Mifflin-St Jeor equation</b> for your profile ({athleteProfile.gender}, {athleteProfile.age}y, {athleteProfile.heightCm}cm, {athleteProfile.weightKg}kg), your body burns exactly <b>{bmrValue} kcal/day</b> at rest purely for breathing, organ function, and cellular metabolism. Until watch burn is logged, Total Burn uses <b>BMR ({bmrValue} kcal)</b> + <b>estimated NEAT (350 kcal)</b> + <b>selected day mode workout ({currentTargets.burnKcal.toLocaleString()} kcal) = {tdeeTarget.toLocaleString()} kcal</b>. Send watch active burn via Telegram to sync 24/7 tracking.
+                </>
+              )}
             </span>
           </div>
         </div>

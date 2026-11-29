@@ -69,8 +69,8 @@ function normalizeToISTDateStr(val) {
   return s.split('T')[0];
 }
 
-// Base + Delta Dynamic Targets Engine (69 kg Runner, 1644 BMR + 350 NEAT baseline)
-function calculateDayTargets({ mode = 'run', distanceKm = 10, durationMin = 60, weightKg = 69, temp = 'normal' }) {
+// Base + Delta Dynamic Targets Engine (69 kg Runner, 1625 BMR + 350 NEAT baseline)
+function calculateDayTargets({ mode = 'run', distanceKm = 10, durationMin = 60, weightKg = 69, temp = 'normal', watchActiveBurn = 0 }) {
   let burnKcal = 0;
   let sweatHrs = 0;
   const isFast = mode === 'rest';
@@ -93,13 +93,24 @@ function calculateDayTargets({ mode = 'run', distanceKm = 10, durationMin = 60, 
     sweatHrs = dur / 60;
   }
 
-  // Exact sports science baseline: BMR (1644) + NEAT (350) = 1994 kcal for all days
-  const baseline = 1994;
-  const calories = (isFast ? 1994 : baseline) + burnKcal;
+  // Clinical Mifflin-St Jeor BMR for male, 29y, 172cm, 69kg = 1625 kcal
+  const bmr = 1625;
+  const neat = 350;
+
+  // Physiological Energy Balance (No Double-Counting NEAT):
+  // State A: Watch Active Burn logged via Telegram (watchActiveBurn > 0):
+  //   Watch is worn 24/7 so it already measured NEAT + workouts. Total Target = BMR + watchActiveBurn.
+  // State B: No Watch Burn logged yet (watchActiveBurn == 0):
+  //   Total Target = BMR (1625) + Default NEAT (350) + Mode Workout Burn.
+  const hasWatchBurn = parseFloat(watchActiveBurn) > 0;
+  const calories = hasWatchBurn
+    ? (bmr + Math.round(parseFloat(watchActiveBurn)))
+    : (bmr + neat + burnKcal);
+
   const fats = isFast ? 50 : (mode === 'run' && distanceKm > 10
     ? Math.min(85, Math.round(65 + (distanceKm - 10) * 1.5))
     : 65);
-  const carbs = Math.round((calories - (protein * 4) - (fats * 9)) / 4);
+  const carbs = Math.max(0, Math.round((calories - (protein * 4) - (fats * 9)) / 4));
 
   // Hydration Target Formula (69 kg male):
   // 1. Realistic baseline drinking-water target: 2.5 L/day (accounting for ~0.5–0.7 L from food)
@@ -2213,9 +2224,14 @@ export default async function handler(req, res) {
       : '';
 
     let netBalanceStr = '';
-    if (activity.burned !== null && totalFoodCal > 0) {
-      const net = totalFoodCal - activity.burned;
-      netBalanceStr = `\n⚖️ <b>Net Energy Balance:</b>\n• Food Intake: <b>${Math.round(totalFoodCal)} kcal</b> - Burn: <b>${activity.burned} kcal</b> = <b>${Math.round(net)} Net kcal</b>\n`;
+    if (activity.burned !== null) {
+      const tdee = 1625 + activity.burned;
+      if (totalFoodCal > 0) {
+        const net = Math.round(totalFoodCal - tdee);
+        netBalanceStr = `\n⚖️ <b>Net Energy Balance (TDEE):</b>\n• Food: <b>${Math.round(totalFoodCal)} kcal</b> / Target: <b>${tdee} kcal</b> (1625 BMR + ${activity.burned} Watch Burn)\n• Status: <b>${net >= 0 ? `+${net} kcal Surplus` : `${net} kcal Deficit`}</b>\n`;
+      } else {
+        netBalanceStr = `\n🎯 <b>Updated Daily Target (TDEE):</b> <b>${tdee} kcal</b> (1,625 BMR + ${activity.burned} Watch Burn • Zero NEAT double-counting)\n`;
+      }
     }
 
     const receipt = `🏃‍♂️ <b>Daily Activity & Recovery Logged!</b>\n\n` +
