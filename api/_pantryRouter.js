@@ -381,6 +381,23 @@ export function runTier1Match(userQuery, pantryCatalog) {
     ? Number((top1.score - distinctRunnerUp.score).toFixed(4))
     : top1.score;
 
+  // Rule B (Priority): Exact canonical match (100% coverage AND 100% candidate specificity)
+  // e.g. "50g myfitness peanut butter" -> "MYFITNESS Peanut Butter" even if "MYFITNESS Dark Chocolate Peanut Butter" exists
+  if (
+    top1.coverage === 1 &&
+    top1.candSpecificity === 1 &&
+    (!distinctRunnerUp || distinctRunnerUp.coverage < 1 || distinctRunnerUp.candSpecificity < 1)
+  ) {
+    return {
+      status: 'MATCH',
+      matchedItem: top1.item,
+      matchedId: top1.id,
+      normalizedQuery,
+      scoredTop2,
+      reason: `Exact canonical match (${top1.reason})`
+    };
+  }
+
   // Multi-Model Ambiguity Guard:
   // If multiple distinct-canonical candidates share a matched brand, and the user query has
   // NO model-distinguishing token (only brand + generic tokens), do NOT auto-match in Tier 1.
@@ -424,22 +441,6 @@ export function runTier1Match(userQuery, pantryCatalog) {
       normalizedQuery,
       scoredTop2,
       reason: `Unique brand + base food match (${top1.reason})`
-    };
-  }
-
-  // Rule B: Exact canonical match (100% coverage AND 100% candidate specificity)
-  if (
-    top1.coverage === 1 &&
-    top1.candSpecificity === 1 &&
-    (!distinctRunnerUp || distinctRunnerUp.coverage < 1 || distinctRunnerUp.candSpecificity < 1)
-  ) {
-    return {
-      status: 'MATCH',
-      matchedItem: top1.item,
-      matchedId: top1.id,
-      normalizedQuery,
-      scoredTop2,
-      reason: `Exact canonical match (${top1.reason})`
     };
   }
 

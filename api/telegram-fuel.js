@@ -9,7 +9,8 @@ import {
   routePantryLookup,
   sanitizeFoodQuery,
   deduplicateCandidates,
-  resolvePendingDisambiguation
+  resolvePendingDisambiguation,
+  extractPortionPrefix
 } from './_pantryRouter.js';
 
 const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_FUEL_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN;
@@ -1161,7 +1162,73 @@ export default async function handler(req, res) {
       const colonIdx = data.indexOf(":");
       const action = colonIdx !== -1 ? data.slice(0, colonIdx) : data;
 
-      if (action === "set_mode") {
+      if (action === "pick_disambig") {
+        const rest = data.slice(colonIdx + 1);
+        const sepIdx = rest.indexOf(":");
+        const pantryIdx = parseInt(sepIdx !== -1 ? rest.slice(0, sepIdx) : rest, 10);
+        let portion = "1 serving";
+        try {
+          portion = sepIdx !== -1 ? decodeURIComponent(rest.slice(sepIdx + 1)) : "1 serving";
+        } catch (e) {}
+
+        const pantry = await getPantryCatalog({ throwOnFailure: true });
+        const chosenItem = !isNaN(pantryIdx) ? pantry[pantryIdx] : null;
+        if (!chosenItem) {
+          await answerTelegramCallbackQuery(cbId, "⚠️ Pantry item not found. Please re-send the food text.");
+          return res.status(200).send("OK");
+        }
+
+        await answerTelegramCallbackQuery(cbId, `Selected ${chosenItem.itemName.slice(0, 20)}...`);
+        clearPendingDisambiguation(chatId);
+
+        const chosenName = `${chosenItem.brand && chosenItem.brand !== 'Whole Food' ? chosenItem.brand + ' ' : ''}${chosenItem.itemName}`.trim();
+        const analyzed = await analyzeFoodInput(`${portion} ${chosenName}`.trim(), pantry, { forcedPantryItem: chosenItem });
+
+        const vitalsList = [];
+        if (analyzed.vitalNutrients && typeof analyzed.vitalNutrients === "object") {
+          for (const [k, v] of Object.entries(analyzed.vitalNutrients)) {
+            if (v && v !== "0" && v !== "0mg" && v !== 0) vitalsList.push(`${k}: ${v}`);
+          }
+        }
+        const vitalsSummary = vitalsList.join(" | ");
+        const compactPayload = {
+          itemName: analyzed.itemName,
+          brand: analyzed.brand,
+          quantity: analyzed.quantity,
+          servingUnit: analyzed.servingUnit,
+          pantryServingUnit: analyzed.pantryServingUnit,
+          calories: analyzed.calories || 0,
+          protein: analyzed.protein || 0,
+          carbs: analyzed.carbs || 0,
+          fats: analyzed.fats || 0,
+          sugar: analyzed.sugar || 0,
+          fiber: analyzed.fiber || 0,
+          matchedPantry: true,
+          vitalsSummary
+        };
+
+        const shortToken = storePendingFood(compactPayload);
+        const vitalsPreview = vitalsList.length > 0 ? `💊 <b>Vitals:</b> <i>${vitalsSummary}</i>\n` : "";
+        const matchTag = `📦 <b>Pantry Match:</b> ${compactPayload.brand && compactPayload.brand !== 'Whole Food' ? compactPayload.brand + ' ' : ''}${compactPayload.itemName}\n`;
+        const previewMsg = `🍽️ <b>Nutrition Analysis:</b>\n` +
+          `<b>${compactPayload.quantity} ${compactPayload.servingUnit} ${compactPayload.brand && compactPayload.brand !== 'Whole Food' ? compactPayload.brand + ' ' : ''}${compactPayload.itemName}</b>\n` +
+          matchTag + `\n` +
+          `• 🥩 <b>Protein:</b> <b>${compactPayload.protein}g</b> • 🍞 <b>Carbs:</b> ${compactPayload.carbs}g\n` +
+          `• 🥑 <b>Fats:</b> ${compactPayload.fats}g • 🍬 <b>Sugar:</b> ${compactPayload.sugar}g • 🌾 <b>Fiber:</b> ${compactPayload.fiber}g\n` +
+          `• 🔥 <b>Calories:</b> <b>${compactPayload.calories} kcal</b>\n` +
+          vitalsPreview +
+          `━━━━━━━━━━━━━━━━━━━\n` +
+          `<i>What would you like to do with this food?</i>`;
+
+        await editTelegramMessageText(chatId, messageId, previewMsg, {
+          inline_keyboard: [
+            [{ text: "⚡ Log to Today's Fuel", callback_data: `log:${shortToken}` }],
+            [{ text: "✏️ Edit Already Logged Food", callback_data: "menu_edit" }]
+          ]
+        });
+        return res.status(200).send("OK");
+      }
+      else if (action === "set_mode") {
         const modeParam = data.slice(colonIdx + 1);
         let targetMode = "rest";
         let dist = 0;
@@ -2328,6 +2395,13 @@ export default async function handler(req, res) {
           chosenName
         }));
       }
+    } else if (/^\d+$/.test(queryText)) {
+      await sendTelegramMessage(
+        chatId,
+        `⚠️ <b>No active selection found</b> for <code>${queryText}</code> (the bot may have restarted).\nPlease tap one of the buttons on the previous message or re-send the food with its name (e.g. <code>50g MYFITNESS Peanut Butter</code>).`,
+        messageId
+      );
+      return res.status(200).send("OK");
     }
 
     const analyzed = await analyzeFoodInput(queryText, pantry, { forcedPantryItem });
@@ -2349,6 +2423,9 @@ export default async function handler(req, res) {
         candidates: uniqueCandidates
       });
 
+      const preservedPortion = extractPortionPrefix(queryText, '1 serving');
+      const encodedPortion = encodeURIComponent(preservedPortion).slice(0, 24);
+
       const optionsText = uniqueCandidates
         .map((c, idx) => {
           const fullName = `${c.brand && c.brand !== 'Whole Food' ? c.brand + ' ' : ''}${c.itemName}`.trim();
@@ -2356,10 +2433,20 @@ export default async function handler(req, res) {
         })
         .join('\n');
 
+      const disambigButtons = uniqueCandidates.map((c, idx) => {
+        const pantryIdx = pantry.indexOf(c);
+        const fullName = `${c.brand && c.brand !== 'Whole Food' ? c.brand + ' ' : ''}${c.itemName}`.trim();
+        return [{
+          text: `${idx + 1}. ${fullName.slice(0, 36)}`,
+          callback_data: `pick_disambig:${pantryIdx >= 0 ? pantryIdx : idx}:${encodedPortion}`.slice(0, 64)
+        }];
+      });
+
       await sendTelegramMessage(
         chatId,
-        `🤔 <b>Multiple Pantry Matches Found</b> for <i>"${queryText}"</i>:\n\n${optionsText}\n\nReply with a number (e.g. <code>1</code>) or the specific item name so I log the exact macros.`,
-        messageId
+        `🤔 <b>Multiple Pantry Matches Found</b> for <i>"${queryText}"</i>:\n\n${optionsText}\n\nTap a button below, or swipe-reply with a number (e.g. <code>1</code>) or the item name.`,
+        messageId,
+        { inline_keyboard: disambigButtons }
       );
       return res.status(200).send("OK");
     }

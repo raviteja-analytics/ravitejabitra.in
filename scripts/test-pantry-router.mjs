@@ -198,7 +198,17 @@ async function runTests() {
     assert.equal(r.diag.tier_used, 'TIER_3_AI_FALLBACK');
   }
 
-  console.log('✅ All 17 Pantry Router & Disambiguation test suites passed!');
+  // 18. Exact full-item match beats longer variant ("50g myfitness peanut butter" -> "MYFITNESS Peanut Butter", not Dark Chocolate)
+  const pbPantry = [
+    { itemName: 'Peanut Butter', brand: 'MYFITNESS', servingUnit: '1 serving', calories: 203.1, protein: 8.6 },
+    { itemName: 'Dark Chocolate Peanut Butter', brand: 'MYFITNESS', servingUnit: '32g', calories: 203.1, protein: 8.6 }
+  ];
+  r = await routePantryLookup('50g myfitness peanut butter', pbPantry, mockCallGemini, logger);
+  assert.equal(r.status, 'MATCH');
+  assert.equal(r.matchedItem.itemName, 'Peanut Butter');
+  assert.equal(r.diag.tier_used, 'TIER_1_CODE');
+
+  console.log('✅ All 18 Pantry Router & Disambiguation test suites passed!');
 }
 
 runTests().catch(err => {
