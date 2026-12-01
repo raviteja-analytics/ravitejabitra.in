@@ -11,6 +11,9 @@
     },
     "api/water-data.js": {
       "maxDuration": 30
+    },
+    "api/daily-metrics.js": {
+      "maxDuration": 30
     }
   },
   "rewrites": [
