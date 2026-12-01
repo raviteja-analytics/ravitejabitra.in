@@ -21,6 +21,11 @@ export const CONFLICT_GROUPS = [
   }
 ];
 
+export const EXPLICIT_VARIETY_TOKENS = new Set([
+  'basmati', 'biryani', 'brown', 'jasmine', 'sona', 'masoori', 'jeera',
+  'pulao', 'red', 'black', 'wild', 'arborio', 'sticky', 'parboiled', 'sella'
+]);
+
 export const GENERIC_BASE_TOKENS = new Set([
   'protein', 'whey', 'chicken', 'oats', 'egg', 'eggs', 'rice', 'dal',
   'butter', 'peanut', 'milk', 'bread', 'oil', 'powder', 'powdered',
@@ -44,6 +49,44 @@ const BRAND_TYPO_MAP = {
 };
 
 const QUANTITY_UNIT_REGEX = /^\d+(?:\.\d+)?(?:g|gm|gms|gram|grams|kg|kgs|ml|l|ltr|ltrs|liter|liters|scoop|scoops|tbsp|tsp|pc|pcs|piece|pieces|serving|servings|cup|cups|oz|lb|lbs)?$/i;
+
+/**
+ * Input hygiene: strips duplicate consecutive lines and lone "." / punctuation-only lines.
+ */
+export function sanitizeFoodQuery(rawText) {
+  if (!rawText) return '';
+  const lines = String(rawText).split(/\r?\n/);
+  const cleanedLines = [];
+  let prevLower = null;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    if (/^[.\s,•\-–—]+$/.test(trimmed)) continue;
+    const lower = trimmed.toLowerCase();
+    if (lower === prevLower) continue;
+    cleanedLines.push(trimmed);
+    prevLower = lower;
+  }
+
+  return cleanedLines.join(' ').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Extracts leading or embedded portion/quantity (e.g. "1 scoop", "250g", "2 pcs")
+ * from a food query so disambiguation replies preserve the user's original portion.
+ */
+export function extractPortionPrefix(queryText, fallbackPortion = '1 serving') {
+  if (!queryText) return fallbackPortion;
+  const cleaned = sanitizeFoodQuery(queryText);
+  const match = cleaned.match(
+    /^(\d+(?:\.\d+)?\s*(?:g|gm|gms|gram|grams|kg|kgs|ml|l|ltr|ltrs|liter|liters|scoop|scoops|tbsp|tsp|piece|pieces|pc|pcs|serving|servings|cup|cups|plate|plates|bowl|bowls|glass|glasses|pack|packet|bottle|bar|slice|slices|oz|lb|lbs)?)\b/i
+  );
+  if (match && match[1]) {
+    return match[1].trim();
+  }
+  return fallbackPortion;
+}
 
 export function levenshtein(a, b) {
   if (a === b) return 0;
@@ -87,11 +130,43 @@ export function normalizeTokens(str) {
     .replace(/\bwith[\s-]*skin\b/g, 'skinon')
     .replace(/[^a-z0-9\s]/g, ' ');
 
-  return prepped
+  const tokens = prepped
     .split(/\s+/)
     .map(t => t.trim())
     .filter(t => t && !QUANTITY_UNIT_REGEX.test(t) && !PORTION_STOPWORDS.has(t))
     .map(t => BRAND_TYPO_MAP[t] || t);
+
+  // Deduplicate consecutive identical tokens (e.g. "nakpro nakpro perform" -> "nakpro perform")
+  const deduped = [];
+  for (const t of tokens) {
+    if (deduped.length === 0 || deduped[deduped.length - 1] !== t) {
+      deduped.push(t);
+    }
+  }
+  return deduped;
+}
+
+/**
+ * Canonical key for a pantry item (deduplicates brand prefixes like "Nakpro Nutrition" / "Nakpro Nakpro").
+ */
+export function getCanonicalKey(item) {
+  const combined = normalizeTokens(`${item.brand || ''} ${item.itemName || ''}`)
+    .filter(t => t !== 'nutrition');
+  return Array.from(new Set(combined)).sort().join(' ');
+}
+
+export function deduplicateCandidates(candidates) {
+  if (!Array.isArray(candidates)) return [];
+  const seen = new Set();
+  const unique = [];
+  for (const c of candidates) {
+    const key = getCanonicalKey(c);
+    if (!seen.has(key)) {
+      seen.add(key);
+      unique.push(c);
+    }
+  }
+  return unique;
 }
 
 /**
@@ -151,6 +226,16 @@ export function hasConflict(userTokens, candidateTokens) {
     }
   }
 
+  // Explicit variety guard: e.g. "basmati rice" / "biryani basmati rice" must NOT collapse into generic "rice"
+  for (const ut of uSet) {
+    if (EXPLICIT_VARIETY_TOKENS.has(ut) && !cSet.has(ut)) {
+      return {
+        conflict: true,
+        reason: `Explicit food variety "${ut}" not present in candidate`
+      };
+    }
+  }
+
   return { conflict: false };
 }
 
@@ -160,7 +245,7 @@ export function scorePantryCandidate(userTokens, candidate) {
   }
 
   const candItemTokens = normalizeTokens(candidate.itemName);
-  const candBrandTokens = normalizeTokens(candidate.brand);
+  const candBrandTokens = normalizeTokens(candidate.brand).filter(t => t !== 'nutrition');
   const candAliasTokens = normalizeTokens(candidate.aliases);
   const allCandTokens = Array.from(new Set([...candItemTokens, ...candBrandTokens, ...candAliasTokens]));
 
@@ -207,20 +292,31 @@ export function scorePantryCandidate(userTokens, candidate) {
     ? matchedCandDistinctive / candDistinctiveTokens.length
     : 0;
 
-  // Normalized score in [0, 1]
-  const score = Number((
+  // Check if candidate has extra unmentioned distinctive variant tokens (e.g. "concentrate" when user typed "Nakpro Perform Whey Protein")
+  const variantTokensSet = new Set(CONFLICT_GROUPS.flatMap(g => g.tokens));
+  const extraVariantTokens = allCandTokens.filter(
+    ct => variantTokensSet.has(ct) && !userTokens.some(ut => tokensMatch(ut, ct).match)
+  );
+  const exactVariantPenalty = extraVariantTokens.length > 0 && candSpecificity < 1
+    ? Math.min(0.15, extraVariantTokens.length * 0.08)
+    : 0;
+
+  const score = Number(Math.max(0, (
     (0.60 * coverage) +
     (0.25 * distinctiveCoverage) +
-    (0.15 * candSpecificity)
-  ).toFixed(4));
+    (0.15 * candSpecificity) -
+    exactVariantPenalty
+  )).toFixed(4));
 
   return {
     score,
     coverage: Number(coverage.toFixed(4)),
     distinctiveCoverage: Number(distinctiveCoverage.toFixed(4)),
+    candSpecificity: Number(candSpecificity.toFixed(4)),
     matchedUserCount,
     matchedBrandCount,
     matchedDistinctiveCount,
+    canonicalKey: getCanonicalKey(candidate),
     disqualified: false,
     reason: `coverage=${(coverage * 100).toFixed(0)}%, dist=${matchedDistinctiveCount}/${userDistinctiveTokens.length}`
   };
@@ -234,6 +330,8 @@ export function runTier1Match(userQuery, pantryCatalog) {
     return { status: 'NO_CATALOG', normalizedQuery: '', scoredTop2: [], reason: 'Empty pantry catalog' };
   }
 
+  const sanitizedQuery = sanitizeFoodQuery(userQuery);
+
   // Collect all known pantry tokens for bigram voice-typo collapsing
   const knownTokens = new Set();
   for (const item of pantryCatalog) {
@@ -242,7 +340,7 @@ export function runTier1Match(userQuery, pantryCatalog) {
     }
   }
 
-  const rawTokens = normalizeTokens(userQuery);
+  const rawTokens = normalizeTokens(sanitizedQuery);
   const userTokens = collapseVoiceTypoBigrams(rawTokens, knownTokens);
   const normalizedQuery = userTokens.join(' ');
 
@@ -277,20 +375,28 @@ export function runTier1Match(userQuery, pantryCatalog) {
     };
   }
 
+  // Deduplicate near-identical canonical candidates when computing the true runner-up gap
+  const distinctRunnerUp = valid.find(v => v.canonicalKey !== top1.canonicalKey) || null;
+  const effectiveGap = distinctRunnerUp
+    ? Number((top1.score - distinctRunnerUp.score).toFixed(4))
+    : top1.score;
+
   // Multi-Model Ambiguity Guard:
-  // If multiple non-disqualified candidates share a matched brand, and the user query has
+  // If multiple distinct-canonical candidates share a matched brand, and the user query has
   // NO model-distinguishing token (only brand + generic tokens), do NOT auto-match in Tier 1.
+  const distinctBrandCandidates = valid.filter(
+    (v, idx, arr) => v.matchedBrandCount > 0 && arr.findIndex(x => x.canonicalKey === v.canonicalKey) === idx
+  );
   const queryHasModelToken = userTokens.some(ut => {
     if (GENERIC_BASE_TOKENS.has(ut)) return false;
-    // Check if ut is purely a brand token across the matching candidates
     const isBrandEverywhere = valid.slice(0, 3).some(v => {
-      const bTokens = normalizeTokens(v.item.brand);
+      const bTokens = normalizeTokens(v.item.brand).filter(t => t !== 'nutrition');
       return bTokens.some(bt => tokensMatch(ut, bt).match);
     });
     return !isBrandEverywhere;
   });
 
-  if (valid.length >= 2 && !queryHasModelToken && top1.matchedBrandCount > 0 && top2 && top2.matchedBrandCount > 0) {
+  if (distinctBrandCandidates.length >= 2 && !queryHasModelToken && top1.matchedBrandCount > 0) {
     return {
       status: 'NEEDS_TIER_2',
       normalizedQuery,
@@ -309,7 +415,8 @@ export function runTier1Match(userQuery, pantryCatalog) {
     return hasBrandMatch && matchesBase;
   });
 
-  if (brandAndBaseItems.length === 1 && brandAndBaseItems[0].id === top1.id && top1.matchedDistinctiveCount >= 1) {
+  const uniqueBrandAndBase = deduplicateCandidates(brandAndBaseItems.map(b => b.item));
+  if (uniqueBrandAndBase.length === 1 && brandAndBaseItems[0].canonicalKey === top1.canonicalKey && top1.matchedDistinctiveCount >= 1) {
     return {
       status: 'MATCH',
       matchedItem: top1.item,
@@ -320,16 +427,31 @@ export function runTier1Match(userQuery, pantryCatalog) {
     };
   }
 
-  // Rule B: >= 80% user-token coverage AND clearly ahead of 2nd-best (score gap >= 0.25)
-  const scoreGap = top2 ? Number((top1.score - top2.score).toFixed(4)) : top1.score;
-  if (top1.coverage >= 0.80 && scoreGap >= 0.25) {
+  // Rule B: Exact canonical match (100% coverage AND 100% candidate specificity)
+  if (
+    top1.coverage === 1 &&
+    top1.candSpecificity === 1 &&
+    (!distinctRunnerUp || distinctRunnerUp.coverage < 1 || distinctRunnerUp.candSpecificity < 1)
+  ) {
     return {
       status: 'MATCH',
       matchedItem: top1.item,
       matchedId: top1.id,
       normalizedQuery,
       scoredTop2,
-      reason: `High coverage (${(top1.coverage * 100).toFixed(0)}%) & clear gap (${scoreGap})`
+      reason: `Exact canonical match (${top1.reason})`
+    };
+  }
+
+  // Rule C: >= 80% user-token coverage AND clearly ahead of distinct runner-up (gap >= 0.25)
+  if (top1.coverage >= 0.80 && effectiveGap >= 0.25) {
+    return {
+      status: 'MATCH',
+      matchedItem: top1.item,
+      matchedId: top1.id,
+      normalizedQuery,
+      scoredTop2,
+      reason: `High coverage (${(top1.coverage * 100).toFixed(0)}%) & clear gap (${effectiveGap})`
     };
   }
 
@@ -337,8 +459,70 @@ export function runTier1Match(userQuery, pantryCatalog) {
     status: 'NEEDS_TIER_2',
     normalizedQuery,
     scoredTop2,
-    reason: `No decisive Tier 1 winner (top1=${top1.score}, gap=${scoreGap})`
+    reason: `No decisive Tier 1 winner (top1=${top1.score}, gap=${effectiveGap})`
   };
+}
+
+/**
+ * Resolves a user's reply to a pending disambiguation prompt:
+ * - Standalone integer (1..N) -> selects that option & preserves original portion.
+ * - Partial / case-insensitive item name -> selects matching option & preserves portion.
+ */
+export function resolvePendingDisambiguation(replyText, pendingState) {
+  if (!pendingState || !Array.isArray(pendingState.candidates) || pendingState.candidates.length === 0) {
+    return { resolved: false };
+  }
+
+  const cleanedReply = sanitizeFoodQuery(replyText);
+  if (!cleanedReply) return { resolved: false };
+
+  // 1. Standalone integer (1..N)
+  if (/^\d+$/.test(cleanedReply)) {
+    const idx = parseInt(cleanedReply, 10);
+    if (idx >= 1 && idx <= pendingState.candidates.length) {
+      const chosenItem = pendingState.candidates[idx - 1];
+      const preservedPortion = extractPortionPrefix(pendingState.query, chosenItem.servingUnit || '1 serving');
+      return {
+        resolved: true,
+        chosenItem,
+        preservedPortion,
+        explicitAction: pendingState.explicitAction || null,
+        selectionMethod: 'numeric_index'
+      };
+    }
+    return { resolved: false };
+  }
+
+  // 2. Partial or case-insensitive match against the listed candidate options
+  const replyTokens = normalizeTokens(cleanedReply);
+  if (replyTokens.length === 0) return { resolved: false };
+
+  const scored = pendingState.candidates
+    .map((cand, idx) => ({ idx, cand, ...scorePantryCandidate(replyTokens, cand) }))
+    .filter(s => !s.disqualified && s.score > 0)
+    .sort((a, b) => b.score - a.score);
+
+  if (scored.length > 0) {
+    const best = scored[0];
+    const second = scored[1];
+    const isClear = !second || best.canonicalKey === second.canonicalKey || (best.score - second.score >= 0.08);
+    if (best.coverage >= 0.6 && isClear) {
+      const replyHasPortion = /^\d+(?:\.\d+)?\b/.test(cleanedReply);
+      const preservedPortion = replyHasPortion
+        ? extractPortionPrefix(cleanedReply, best.cand.servingUnit || '1 serving')
+        : extractPortionPrefix(pendingState.query, best.cand.servingUnit || '1 serving');
+
+      return {
+        resolved: true,
+        chosenItem: best.cand,
+        preservedPortion,
+        explicitAction: pendingState.explicitAction || null,
+        selectionMethod: 'candidate_name'
+      };
+    }
+  }
+
+  return { resolved: false };
 }
 
 /**
@@ -356,11 +540,12 @@ export async function runTier2LLMMatch(userQuery, pantryCatalog, callGeminiFn) {
 CRITICAL RULES:
 1. You are STRICTLY FORBIDDEN from estimating nutrition or calories.
 2. Your ONLY job is to decide whether the user's food query refers to an existing item in the Pantry Catalog below.
-3. If the user omits or adds a descriptive modifier word (e.g. "Pintola Oats" vs "Pintola High Protein Oats") and there is ONLY ONE matching product in the pantry, return status "MATCH" with that item's id.
-4. If the user's input matches a brand with MULTIPLE models in the pantry (e.g. "Nakpro" or "Nakpro Protein" when both "Nakpro Impact Whey" and "Nakpro Perform Protein Concentrate" exist) WITHOUT specifying which model, return status "AMBIGUOUS" with all matching candidate_ids.
-5. Handle voice-to-text typos (e.g. "NAC Pro" = "Nakpro", "lactose free" = "lactose-free").
-6. Respect cuts/preparations: if the user specifies a cut or preparation that conflicts with a pantry item (e.g. "chicken skinless" bone-in vs "chicken thigh boneless"), do NOT force-match it; return "NOT_IN_PANTRY".
-7. Only return "NOT_IN_PANTRY" if the food genuinely does not exist in the pantry list.
+3. If the user omits or adds a descriptive marketing word (e.g. "Pintola Oats" vs "Pintola High Protein Oats") and there is ONLY ONE matching product in the pantry, return status "MATCH" with that item's id.
+4. NEVER collapse distinct food varieties or preparations into a generic pantry item (e.g. "basmati rice", "biryani basmati rice", "brown rice", "jeera rice" MUST NOT match generic "rice" or "white rice" unless the pantry item explicitly specifies that same variety). Return "NOT_IN_PANTRY" instead.
+5. If the user's input matches a brand with MULTIPLE distinct models in the pantry (e.g. "Nakpro" or "Nakpro Protein" when both "Nakpro Impact Whey" and "Nakpro Perform Protein Concentrate" exist) WITHOUT specifying which model, return status "AMBIGUOUS" with the distinct candidate_ids.
+6. Handle voice-to-text typos (e.g. "NAC Pro" = "Nakpro", "lactose free" = "lactose-free").
+7. Respect cuts/preparations: if the user specifies a cut or preparation that conflicts with a pantry item (e.g. "chicken skinless" bone-in vs "chicken thigh boneless"), do NOT force-match it; return "NOT_IN_PANTRY".
+8. Only return "NOT_IN_PANTRY" if the food genuinely does not exist in the pantry list.
 
 User query: "${userQuery}"
 
@@ -394,13 +579,13 @@ Return ONLY raw valid JSON matching this exact schema:
  * Full 3-Tier Pantry-First Router with Diagnostic Logging
  */
 export async function routePantryLookup(userQuery, pantryCatalog, callGeminiFn, logger = console.log) {
+  const cleanedQuery = sanitizeFoodQuery(userQuery);
   const pantryCount = Array.isArray(pantryCatalog) ? pantryCatalog.length : 0;
 
-  // Guard: Never silently fall back if pantry failed to load
   if (pantryCount === 0) {
     const diag = {
       pantry_count: 0,
-      normalized_query: normalizeTokens(userQuery).join(' '),
+      normalized_query: normalizeTokens(cleanedQuery).join(' '),
       tier_used: 'PANTRY_LOAD_ERROR',
       top2: [],
       reason: 'Pantry catalog is empty or failed to load'
@@ -410,7 +595,7 @@ export async function routePantryLookup(userQuery, pantryCatalog, callGeminiFn, 
   }
 
   // Tier 1: Deterministic Code Matcher
-  const t1 = runTier1Match(userQuery, pantryCatalog);
+  const t1 = runTier1Match(cleanedQuery, pantryCatalog);
   if (t1.status === 'MATCH') {
     const diag = {
       pantry_count: pantryCount,
@@ -429,29 +614,72 @@ export async function routePantryLookup(userQuery, pantryCatalog, callGeminiFn, 
   }
 
   // Tier 2: Strict Pantry-Only LLM Disambiguation
-  const t2 = await runTier2LLMMatch(userQuery, pantryCatalog, callGeminiFn);
+  const t2 = await runTier2LLMMatch(cleanedQuery, pantryCatalog, callGeminiFn);
 
   if (t2.status === 'MATCH' && t2.matched_id !== null && pantryCatalog[t2.matched_id]) {
+    const matchedItem = pantryCatalog[t2.matched_id];
+    // Safety net: still enforce Tier 1 variety/cut conflict guardrails on Tier 2 LLM output
+    const knownTokens = new Set();
+    for (const item of pantryCatalog) {
+      for (const t of normalizeTokens(`${item.brand || ''} ${item.itemName || ''} ${item.aliases || ''}`)) {
+        knownTokens.add(t);
+      }
+    }
+    const uTokens = collapseVoiceTypoBigrams(normalizeTokens(cleanedQuery), knownTokens);
+    const cTokens = normalizeTokens(`${matchedItem.brand || ''} ${matchedItem.itemName || ''} ${matchedItem.aliases || ''}`);
+    const conflictCheck = hasConflict(uTokens, cTokens);
+
+    if (!conflictCheck.conflict) {
+      const diag = {
+        pantry_count: pantryCount,
+        normalized_query: t1.normalizedQuery,
+        tier_used: 'TIER_2_LLM_MATCH',
+        top2: t1.scoredTop2,
+        reason: t2.reason
+      };
+      logger('[PantryRouter]', JSON.stringify(diag));
+      return {
+        status: 'MATCH',
+        matchedItem,
+        matchedId: t2.matched_id,
+        diag
+      };
+    }
+
     const diag = {
       pantry_count: pantryCount,
       normalized_query: t1.normalizedQuery,
-      tier_used: 'TIER_2_LLM_MATCH',
+      tier_used: 'TIER_3_AI_FALLBACK',
       top2: t1.scoredTop2,
-      reason: t2.reason
+      reason: `Tier 2 blocked by guardrail: ${conflictCheck.reason}`
     };
     logger('[PantryRouter]', JSON.stringify(diag));
-    return {
-      status: 'MATCH',
-      matchedItem: pantryCatalog[t2.matched_id],
-      matchedId: t2.matched_id,
-      diag
-    };
+    return { status: 'NOT_IN_PANTRY', diag };
   }
 
   if (t2.status === 'AMBIGUOUS' && t2.candidate_ids.length > 0) {
-    const candidates = t2.candidate_ids
+    const rawCandidates = t2.candidate_ids
       .map(id => pantryCatalog[id])
       .filter(Boolean);
+    const candidates = deduplicateCandidates(rawCandidates);
+
+    if (candidates.length === 1) {
+      const diag = {
+        pantry_count: pantryCount,
+        normalized_query: t1.normalizedQuery,
+        tier_used: 'TIER_2_LLM_MATCH',
+        top2: t1.scoredTop2,
+        reason: 'Deduplicated near-identical candidates to single canonical match'
+      };
+      logger('[PantryRouter]', JSON.stringify(diag));
+      return {
+        status: 'MATCH',
+        matchedItem: candidates[0],
+        matchedId: pantryCatalog.indexOf(candidates[0]),
+        diag
+      };
+    }
+
     const diag = {
       pantry_count: pantryCount,
       normalized_query: t1.normalizedQuery,

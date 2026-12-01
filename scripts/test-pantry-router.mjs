@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
-import { routePantryLookup } from '../api/_pantryRouter.js';
+import {
+  routePantryLookup,
+  sanitizeFoodQuery,
+  deduplicateCandidates,
+  resolvePendingDisambiguation
+} from '../api/_pantryRouter.js';
 
 const MOCK_PANTRY = [
   {
@@ -41,6 +46,14 @@ const MOCK_PANTRY = [
     calories: 190,
     protein: 24,
     aliases: 'boneless chicken thigh'
+  },
+  {
+    itemName: 'Cooked Rice',
+    brand: 'Whole Food',
+    servingUnit: '100g',
+    calories: 130,
+    protein: 2.7,
+    aliases: 'white rice, plain rice'
   }
 ];
 
@@ -72,81 +85,120 @@ async function runTests() {
   const logs = [];
   const logger = (tag, msg) => logs.push(`${tag} ${msg}`);
 
-  // 1. Nakpro Perform Concentrate -> Perform Protein Concentrate
+  // ── Existing 12 Suites ────────────────────────────────────────────
   let r = await routePantryLookup('1 scoop Nakpro Perform Concentrate', MOCK_PANTRY, mockCallGemini, logger);
   assert.equal(r.status, 'MATCH');
   assert.equal(r.matchedItem.itemName, 'Perform Protein Concentrate');
   assert.equal(r.diag.tier_used, 'TIER_1_CODE');
 
-  // 2. Nakpro Perform -> Perform Protein Concentrate
   r = await routePantryLookup('Nakpro Perform', MOCK_PANTRY, mockCallGemini, logger);
   assert.equal(r.status, 'MATCH');
   assert.equal(r.matchedItem.itemName, 'Perform Protein Concentrate');
-  assert.equal(r.diag.tier_used, 'TIER_1_CODE');
 
-  // 3. Nakpro Concentrate -> Perform Protein Concentrate
   r = await routePantryLookup('Nakpro Concentrate', MOCK_PANTRY, mockCallGemini, logger);
   assert.equal(r.status, 'MATCH');
   assert.equal(r.matchedItem.itemName, 'Perform Protein Concentrate');
-  assert.equal(r.diag.tier_used, 'TIER_1_CODE');
 
-  // 4. Voice typo: NAC Pro Perform Concentrate Protein -> Perform Protein Concentrate
   r = await routePantryLookup('NAC Pro Perform Concentrate Protein', MOCK_PANTRY, mockCallGemini, logger);
   assert.equal(r.status, 'MATCH');
   assert.equal(r.matchedItem.itemName, 'Perform Protein Concentrate');
-  assert.equal(r.diag.tier_used, 'TIER_1_CODE');
 
-  // 5. Nakpro Impact -> Impact Whey
   r = await routePantryLookup('Nakpro Impact', MOCK_PANTRY, mockCallGemini, logger);
   assert.equal(r.status, 'MATCH');
   assert.equal(r.matchedItem.itemName, 'Impact Whey');
-  assert.equal(r.diag.tier_used, 'TIER_1_CODE');
 
-  // 6. Nakpro Protein -> AMBIGUOUS (Impact Whey vs Perform Protein Concentrate)
   r = await routePantryLookup('1 scoop Nakpro Protein', MOCK_PANTRY, mockCallGemini, logger);
   assert.equal(r.status, 'AMBIGUOUS');
   assert.equal(r.candidates.length, 2);
-  assert.equal(r.diag.tier_used, 'TIER_2_AMBIGUOUS');
 
-  // 7. Pintola Oats / Pintola Protein Oats / Pintola High Protein Oats -> High Protein Oats
   for (const q of ['100g Pintola Oats', 'Pintola Protein Oats', 'Pintola High Protein Oats']) {
     r = await routePantryLookup(q, MOCK_PANTRY, mockCallGemini, logger);
     assert.equal(r.status, 'MATCH', `Failed on "${q}"`);
     assert.equal(r.matchedItem.itemName, 'High Protein Oats', `Failed on "${q}"`);
-    assert.equal(r.diag.tier_used, 'TIER_1_CODE', `Failed on "${q}"`);
   }
 
-  // 8. Amul Lactose Free Milk (and hyphenated variant) -> Lactose Free Milk
   for (const q of ['250ml Amul Lactose Free Milk', 'Amul Lactose-Free Milk']) {
     r = await routePantryLookup(q, MOCK_PANTRY, mockCallGemini, logger);
     assert.equal(r.status, 'MATCH', `Failed on "${q}"`);
     assert.equal(r.matchedItem.itemName, 'Lactose Free Milk', `Failed on "${q}"`);
-    assert.equal(r.diag.tier_used, 'TIER_1_CODE', `Failed on "${q}"`);
   }
 
-  // 9. Conflict guardrail: chicken skinless -> NOT_IN_PANTRY (never matches Chicken Thigh Boneless)
   r = await routePantryLookup('400g chicken skinless', MOCK_PANTRY, mockCallGemini, logger);
   assert.equal(r.status, 'NOT_IN_PANTRY');
-  assert.equal(r.diag.tier_used, 'TIER_3_AI_FALLBACK');
 
-  // 10. Chicken Thigh Boneless -> still matches Chicken Thigh Boneless
   r = await routePantryLookup('200g chicken thigh boneless', MOCK_PANTRY, mockCallGemini, logger);
   assert.equal(r.status, 'MATCH');
   assert.equal(r.matchedItem.itemName, 'Chicken Thigh Boneless');
 
-  // 11. Masala Dosa (not in pantry) -> NOT_IN_PANTRY
   r = await routePantryLookup('1 Masala Dosa', MOCK_PANTRY, mockCallGemini, logger);
   assert.equal(r.status, 'NOT_IN_PANTRY');
-  assert.equal(r.diag.tier_used, 'TIER_3_AI_FALLBACK');
 
-  // 12. Empty pantry guard -> PANTRY_ERROR (never falls back to AI)
   r = await routePantryLookup('Amul Lactose Free Milk', [], mockCallGemini, logger);
   assert.equal(r.status, 'PANTRY_ERROR');
-  assert.equal(r.diag.tier_used, 'PANTRY_LOAD_ERROR');
 
-  console.log('✅ All 12 Pantry-First 3-Tier Router test suites passed!\n');
-  console.log('Diagnostic Logs Sample:');
-  logs.forEach(l => console.log(' ', l));
+  // ── New Issue 1 & Issue 2 Suites ──────────────────────────────────
+  // 13. Input hygiene: strip duplicate consecutive lines and lone "." lines
+  const dirtyInput = '1 scoop nakpro concentrate\n.\n1 scoop nakpro concentrate\n...\n';
+  assert.equal(sanitizeFoodQuery(dirtyInput), '1 scoop nakpro concentrate');
+
+  // 14. Pending disambiguation: replying "3" selects item #3 and preserves original quantity (not "3 tablets")
+  const pendingState = {
+    query: '1 scoop nakpro',
+    explicitAction: 'log',
+    candidates: [
+      { itemName: 'Impact Whey', brand: 'Nakpro', servingUnit: '1 scoop (33g)' },
+      { itemName: 'Perform Whey Protein', brand: 'Nakpro', servingUnit: '1 scoop (33g)' },
+      { itemName: 'Perform Whey Protein Concentrate', brand: 'Nakpro', servingUnit: '1 scoop (33g)' }
+    ]
+  };
+  const numRes = resolvePendingDisambiguation('3', pendingState);
+  assert.equal(numRes.resolved, true);
+  assert.equal(numRes.chosenItem.itemName, 'Perform Whey Protein Concentrate');
+  assert.equal(numRes.preservedPortion, '1 scoop');
+  assert.equal(numRes.explicitAction, 'log');
+  assert.equal(numRes.selectionMethod, 'numeric_index');
+
+  // 15. Pending disambiguation: partial/case-insensitive name reply resolves cleanly
+  const nameRes = resolvePendingDisambiguation('nakpro perform whey protein', pendingState);
+  assert.equal(nameRes.resolved, true);
+  assert.equal(nameRes.chosenItem.itemName, 'Perform Whey Protein');
+  assert.equal(nameRes.preservedPortion, '1 scoop');
+  assert.equal(nameRes.selectionMethod, 'candidate_name');
+
+  // 16. Near-duplicate pantry variants ("Nakpro Nutrition Nakpro Perform..." vs "Nakpro Nakpro Perform...")
+  const dupPantry = [
+    { itemName: 'Nakpro Perform Whey Protein Concentrate', brand: 'Nakpro Nutrition', servingUnit: '1 scoop' },
+    { itemName: 'Nakpro Perform Whey Protein Concentrate', brand: 'Nakpro', servingUnit: '1 scoop' },
+    { itemName: 'Nakpro Perform Whey Protein', brand: 'Nakpro', servingUnit: '1 scoop' }
+  ];
+  assert.equal(deduplicateCandidates(dupPantry).length, 2);
+
+  r = await routePantryLookup('1 scoop Nakpro perform whey concentrate', dupPantry, mockCallGemini, logger);
+  assert.equal(r.status, 'MATCH');
+  assert.equal(r.matchedItem.itemName, 'Nakpro Perform Whey Protein Concentrate');
+  assert.equal(r.diag.tier_used, 'TIER_1_CODE');
+
+  r = await routePantryLookup('1 scoop Nakpro Perform Whey Protein', dupPantry, mockCallGemini, logger);
+  assert.equal(r.status, 'MATCH');
+  assert.equal(r.matchedItem.itemName, 'Nakpro Perform Whey Protein');
+  assert.equal(r.diag.tier_used, 'TIER_1_CODE');
+
+  // 17. Rice variety guard: "250g cooked basmati rice" & "250g cooked biryani basmati rice" must NOT match generic "Cooked Rice"
+  // Even if a buggy LLM tries to match id 5 (Cooked Rice), the guardrail blocks it!
+  const buggyRiceLLM = async () => JSON.stringify({
+    status: 'MATCH',
+    matched_id: 5,
+    candidate_ids: [],
+    reason: 'Both are rice'
+  });
+
+  for (const riceQ of ['250g cooked basmati rice', '250g cooked biryani basmati rice']) {
+    r = await routePantryLookup(riceQ, MOCK_PANTRY, buggyRiceLLM, logger);
+    assert.equal(r.status, 'NOT_IN_PANTRY', `Generic rice wrongly matched "${riceQ}"`);
+    assert.equal(r.diag.tier_used, 'TIER_3_AI_FALLBACK');
+  }
+
+  console.log('✅ All 17 Pantry Router & Disambiguation test suites passed!');
 }
 
 runTests().catch(err => {

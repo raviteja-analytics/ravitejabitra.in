@@ -5,7 +5,12 @@
 // 3. Interactive Telegram Inline Action Buttons -> [ ⚡ Log Today ] vs [ 📦 Save to Pantry ]
 // 6. Pantry-First 3-Tier Router -> Deterministic code match + strict LLM disambiguation
 
-import { routePantryLookup } from './_pantryRouter.js';
+import {
+  routePantryLookup,
+  sanitizeFoodQuery,
+  deduplicateCandidates,
+  resolvePendingDisambiguation
+} from './_pantryRouter.js';
 
 const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_FUEL_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN;
 const AUTHORIZED_USER_ID = process.env.TELEGRAM_AUTHORIZED_USER_ID || "1288863066";
@@ -152,6 +157,56 @@ function calculateDayTargets({ mode = 'run', distanceKm = 10, durationMin = 60, 
 
 // In-Memory cache for pending food choices (to stay strictly within Telegram's 64-byte callback_data limit)
 const _pendingFoods = new Map();
+
+// In-Memory cache for pending pantry disambiguation prompts (per chatId, 15-min TTL)
+const _pendingDisambiguations = new Map();
+
+function storePendingDisambiguation(chatId, state) {
+  const key = String(chatId);
+  _pendingDisambiguations.set(key, {
+    ...state,
+    createdAt: Date.now()
+  });
+}
+
+function getPendingDisambiguation(chatId) {
+  const key = String(chatId);
+  const entry = _pendingDisambiguations.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.createdAt > 15 * 60 * 1000) {
+    _pendingDisambiguations.delete(key);
+    return null;
+  }
+  return entry;
+}
+
+function clearPendingDisambiguation(chatId) {
+  _pendingDisambiguations.delete(String(chatId));
+}
+
+function parseDisambiguationFromReplyText(replyText, pantry) {
+  if (!replyText || !replyText.includes('Multiple Pantry Matches Found') || !Array.isArray(pantry)) {
+    return null;
+  }
+  const qMatch = replyText.match(/for\s+"([^"]+)"/i);
+  const origQuery = qMatch ? qMatch[1] : '';
+  const optionLines = replyText.split('\n').filter(l => /^\d+\.\s+/.test(l.trim()));
+  const candidates = [];
+
+  for (const line of optionLines) {
+    const nameMatch = line.match(/^\d+\.\s+(.+?)\s*\(/);
+    if (!nameMatch) continue;
+    const displayName = nameMatch[1].trim().toLowerCase();
+    const found = pantry.find(p => {
+      const full = `${p.brand && p.brand !== 'Whole Food' ? p.brand + ' ' : ''}${p.itemName}`.trim().toLowerCase();
+      return full === displayName || p.itemName.toLowerCase() === displayName;
+    });
+    if (found) candidates.push(found);
+  }
+
+  if (candidates.length === 0) return null;
+  return { query: origQuery, candidates, explicitAction: null };
+}
 
 function storePendingFood(item) {
   const id = Math.random().toString(36).substring(2, 8);
@@ -519,18 +574,23 @@ Output ONLY a raw, valid JSON object (without markdown fences, no backticks, no 
 // Matching & disambiguation logic lives in ./_pantryRouter.js
 
 // Analyze user food text (Tier 1 Code Match -> Tier 2 Pantry-Only LLM -> Tier 3 AI Fallback)
-async function analyzeFoodInput(userText, pantryItems) {
-  const route = await routePantryLookup(userText, pantryItems, callGemini);
+async function analyzeFoodInput(userText, pantryItems, options = {}) {
+  const cleanedText = sanitizeFoodQuery(userText);
+  let matchedCandidate = options.forcedPantryItem || null;
 
-  if (route.status === 'PANTRY_ERROR') {
-    return { pantryError: true, reason: route.diag?.reason || 'Pantry sheet failed to load', diag: route.diag };
+  if (!matchedCandidate) {
+    const route = await routePantryLookup(cleanedText, pantryItems, callGemini);
+
+    if (route.status === 'PANTRY_ERROR') {
+      return { pantryError: true, reason: route.diag?.reason || 'Pantry sheet failed to load', diag: route.diag };
+    }
+
+    if (route.status === 'AMBIGUOUS') {
+      return { ambiguous: true, candidates: route.candidates, query: cleanedText, diag: route.diag };
+    }
+
+    matchedCandidate = route.status === 'MATCH' ? route.matchedItem : null;
   }
-
-  if (route.status === 'AMBIGUOUS') {
-    return { ambiguous: true, candidates: route.candidates, query: userText, diag: route.diag };
-  }
-
-  const matchedCandidate = route.status === 'MATCH' ? route.matchedItem : null;
 
   let prompt = '';
   if (matchedCandidate) {
@@ -538,7 +598,7 @@ async function analyzeFoodInput(userText, pantryItems) {
 CRITICAL: The user's input has matched an authoritative item from their personal Pantry Catalog:
 ${JSON.stringify(matchedCandidate, null, 2)}
 
-User text: "${userText}"
+User text: "${cleanedText}"
 
 YOUR TASKS:
 1. Parse the user's portion/quantity (e.g. "1 scoop", "2 scoops", "100g", "50g", "1 serving", "33g").
@@ -569,11 +629,13 @@ Return ONLY a raw, valid JSON object (no markdown, no backticks) with this schem
 }`;
   } else {
     prompt = `You are an expert sports nutrition & USDA whole food analyst.
-NOTICE: The user's input did NOT match any pantry item (or has conflicting cut/preparation with existing catalog items).
-You MUST treat this as a fresh whole food, dish, or generic brand lookup using standard USDA / sports nutrition ground truth.
-DO NOT substitute a different cut or product (e.g. "chicken skinless" must NOT be treated as "chicken thigh boneless").
+NOTICE: The user's input did NOT match any pantry item (or has conflicting cut/preparation/variety with existing catalog items).
+You MUST treat this as a fresh whole food, dish, or generic brand lookup using standard USDA / IFCT / sports nutrition ground truth.
+CRITICAL:
+- Prioritize the exact food variety and explicit modifiers in the current user message (e.g., "cooked basmati rice", "cooked biryani basmati rice", "chicken skinless") rather than collapsing into a generic item.
+- DO NOT substitute a different cut, variety, or product (e.g. "chicken skinless" must NOT be treated as "chicken thigh boneless"; "basmati rice" / "biryani basmati rice" must be estimated as that exact variety).
 
-User text: "${userText}"
+User text: "${cleanedText}"
 
 CRITICAL QUANTITY & USDA LOOKUP RULES:
 1. Parse user's portion input (e.g. "100g", "200g", "2 boiled eggs", "150g chicken breast", "1 apple").
@@ -2219,16 +2281,16 @@ export default async function handler(req, res) {
 
   // ── C. USER SENT FOOD TEXT: PROCESS VIA USDA / PANTRY ────────────
   try {
-    // Check for explicit prefix shortcuts
+    // Check for explicit prefix shortcuts & apply input hygiene
     let explicitAction = null;
-    let queryText = text;
+    let queryText = sanitizeFoodQuery(text);
 
-    if (text.toLowerCase().startsWith("/save ") || text.toLowerCase().startsWith("/add ")) {
+    if (queryText.toLowerCase().startsWith("/save ") || queryText.toLowerCase().startsWith("/add ")) {
       explicitAction = "pantry";
-      queryText = text.replace(/^\/(save|add)\s+/i, '').trim();
-    } else if (text.toLowerCase().startsWith("/log ")) {
+      queryText = sanitizeFoodQuery(queryText.replace(/^\/(save|add)\s+/i, ''));
+    } else if (queryText.toLowerCase().startsWith("/log ")) {
       explicitAction = "log";
-      queryText = text.replace(/^\/log\s+/i, '').trim();
+      queryText = sanitizeFoodQuery(queryText.replace(/^\/log\s+/i, ''));
     }
 
     let pantry;
@@ -2244,7 +2306,31 @@ export default async function handler(req, res) {
       return res.status(200).send("OK");
     }
 
-    const analyzed = await analyzeFoodInput(queryText, pantry);
+    // Check if user is replying to a pending pantry disambiguation prompt (e.g. "3" or item name)
+    let forcedPantryItem = null;
+    const pendingDisambig =
+      getPendingDisambiguation(chatId) ||
+      parseDisambiguationFromReplyText(msg.reply_to_message?.text, pantry);
+
+    if (pendingDisambig) {
+      const resolution = resolvePendingDisambiguation(queryText, pendingDisambig);
+      clearPendingDisambiguation(chatId);
+      if (resolution.resolved && resolution.chosenItem) {
+        forcedPantryItem = resolution.chosenItem;
+        if (!explicitAction && resolution.explicitAction) {
+          explicitAction = resolution.explicitAction;
+        }
+        const chosenName = `${forcedPantryItem.brand && forcedPantryItem.brand !== 'Whole Food' ? forcedPantryItem.brand + ' ' : ''}${forcedPantryItem.itemName}`.trim();
+        queryText = `${resolution.preservedPortion} ${chosenName}`.trim();
+        console.log('[PantryRouter] Resolved pending disambiguation:', JSON.stringify({
+          selectionMethod: resolution.selectionMethod,
+          preservedPortion: resolution.preservedPortion,
+          chosenName
+        }));
+      }
+    }
+
+    const analyzed = await analyzeFoodInput(queryText, pantry, { forcedPantryItem });
 
     if (analyzed.pantryError) {
       await sendTelegramMessage(
@@ -2256,8 +2342,14 @@ export default async function handler(req, res) {
     }
 
     if (analyzed.ambiguous && Array.isArray(analyzed.candidates) && analyzed.candidates.length > 0) {
-      const optionsText = analyzed.candidates
-        .slice(0, 4)
+      const uniqueCandidates = deduplicateCandidates(analyzed.candidates).slice(0, 5);
+      storePendingDisambiguation(chatId, {
+        query: queryText,
+        explicitAction,
+        candidates: uniqueCandidates
+      });
+
+      const optionsText = uniqueCandidates
         .map((c, idx) => {
           const fullName = `${c.brand && c.brand !== 'Whole Food' ? c.brand + ' ' : ''}${c.itemName}`.trim();
           return `${idx + 1}. <b>${fullName}</b> (${c.servingUnit || '1 serving'} • ${c.protein || 0}g P • ${c.calories || 0} kcal)`;
@@ -2266,7 +2358,7 @@ export default async function handler(req, res) {
 
       await sendTelegramMessage(
         chatId,
-        `🤔 <b>Multiple Pantry Matches Found</b> for <i>"${queryText}"</i>:\n\n${optionsText}\n\nPlease reply with the specific item name (e.g. <code>${analyzed.candidates[0].itemName}</code>) so I log the exact macros.`,
+        `🤔 <b>Multiple Pantry Matches Found</b> for <i>"${queryText}"</i>:\n\n${optionsText}\n\nReply with a number (e.g. <code>1</code>) or the specific item name so I log the exact macros.`,
         messageId
       );
       return res.status(200).send("OK");
