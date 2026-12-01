@@ -34,10 +34,12 @@ export const GENERIC_BASE_TOKENS = new Set([
 
 export const PORTION_STOPWORDS = new Set([
   'g', 'gm', 'gms', 'gram', 'grams', 'kg', 'kgs', 'ml', 'l', 'ltr', 'ltrs',
-  'liter', 'liters', 'scoop', 'scoops', 'tbsp', 'tsp', 'piece', 'pieces',
+  'liter', 'liters', 'litre', 'litres', 'scoop', 'scoops', 'tbsp', 'tsp',
+  'tablespoon', 'tablespoons', 'teaspoon', 'teaspoons', 'piece', 'pieces',
   'pc', 'pcs', 'serving', 'servings', 'cup', 'cups', 'plate', 'plates',
   'bowl', 'bowls', 'glass', 'glasses', 'pack', 'packet', 'bottle', 'bar',
-  'slice', 'slices', 'oz', 'lb', 'lbs',
+  'slice', 'slices', 'oz', 'ounce', 'ounces', 'lb', 'lbs', 'pound', 'pounds',
+  'half', 'quarter', 'pinch', 'handful', 'drop', 'drops',
   'of', 'in', 'with', 'and', 'the', 'a', 'an', 'for', 'to', 'my', 'some'
 ]);
 
@@ -48,7 +50,7 @@ const BRAND_TYPO_MAP = {
   amool: 'amul'
 };
 
-const QUANTITY_UNIT_REGEX = /^\d+(?:\.\d+)?(?:g|gm|gms|gram|grams|kg|kgs|ml|l|ltr|ltrs|liter|liters|scoop|scoops|tbsp|tsp|pc|pcs|piece|pieces|serving|servings|cup|cups|oz|lb|lbs)?$/i;
+const QUANTITY_UNIT_REGEX = /^\d+(?:\/\d+|\.\d+)?(?:g|gm|gms|gram|grams|kg|kgs|ml|l|ltr|ltrs|liter|liters|litre|litres|scoop|scoops|tbsp|tsp|tablespoon|tablespoons|teaspoon|teaspoons|pc|pcs|piece|pieces|serving|servings|cup|cups|oz|ounce|ounces|lb|lbs|pound|pounds)?$/i;
 
 /**
  * Input hygiene: strips duplicate consecutive lines and lone "." / punctuation-only lines.
@@ -80,7 +82,7 @@ export function extractPortionPrefix(queryText, fallbackPortion = '1 serving') {
   if (!queryText) return fallbackPortion;
   const cleaned = sanitizeFoodQuery(queryText);
   const match = cleaned.match(
-    /^(\d+(?:\.\d+)?\s*(?:g|gm|gms|gram|grams|kg|kgs|ml|l|ltr|ltrs|liter|liters|scoop|scoops|tbsp|tsp|piece|pieces|pc|pcs|serving|servings|cup|cups|plate|plates|bowl|bowls|glass|glasses|pack|packet|bottle|bar|slice|slices|oz|lb|lbs)?)\b/i
+    /^(\d+(?:\/\d+|\.\d+)?\s*(?:g|gm|gms|gram|grams|kg|kgs|ml|l|ltr|ltrs|liter|liters|litre|litres|scoop|scoops|tbsp|tsp|tablespoon|tablespoons|teaspoon|teaspoons|piece|pieces|pc|pcs|serving|servings|cup|cups|plate|plates|bowl|bowls|glass|glasses|pack|packet|bottle|bar|slice|slices|oz|ounce|ounces|lb|lbs|pound|pounds)?)\b/i
   );
   if (match && match[1]) {
     return match[1].trim();
