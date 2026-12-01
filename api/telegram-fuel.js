@@ -3,7 +3,9 @@
 // 1. Photo upload -> Vision AI parses nutrition label & ALL vital micronutrients -> Saves to Pantry
 // 2. Generic whole foods (sweet potato, boiled eggs, apple, chicken breast) -> USDA lookups
 // 3. Interactive Telegram Inline Action Buttons -> [ ⚡ Log Today ] vs [ 📦 Save to Pantry ]
-// 4. Command shortcuts -> /save (to pantry) and /log (to today's fuel)
+// 6. Pantry-First 3-Tier Router -> Deterministic code match + strict LLM disambiguation
+
+import { routePantryLookup } from './_pantryRouter.js';
 
 const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_FUEL_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN;
 const AUTHORIZED_USER_ID = process.env.TELEGRAM_AUTHORIZED_USER_ID || "1288863066";
@@ -512,192 +514,23 @@ Output ONLY a raw, valid JSON object (without markdown fences, no backticks, no 
 }
 
 // ════════════════════════════════════════════════════════════════════
-// ── DETERMINISTIC PANTRY MATCHER WITH CONFLICT GUARDRAILS ─────────
+// ── PANTRY-FIRST 3-TIER FOOD ANALYSIS ROUTER ───────────────────────
 // ════════════════════════════════════════════════════════════════════
+// Matching & disambiguation logic lives in ./_pantryRouter.js
 
-const CONFLICT_GROUPS = [
-  // 1. Meat / Poultry Cuts
-  {
-    name: 'cuts',
-    tokens: ['breast', 'thigh', 'wing', 'wings', 'drumstick', 'drumsticks', 'leg', 'legs', 'liver', 'whole']
-  },
-  // 2. Bone & Skin Specifiers
-  {
-    name: 'bone_skin',
-    tokens: ['boneless', 'bone-in', 'bonein', 'skinless', 'skin-on', 'with-bone', 'with-skin']
-  },
-  // 3. Whey / Protein Variants
-  {
-    name: 'protein_variants',
-    tokens: ['perform', 'impact', 'isolate', 'concentrate', 'hydrolyzed', 'blend', 'raw', 'casein']
-  },
-  // 4. Preparation / State
-  {
-    name: 'state',
-    tokens: ['raw', 'cooked', 'boiled', 'fried', 'grilled', 'roasted', 'steamed']
-  }
-];
-
-const DISTINCTIVE_TOKENS = new Set([
-  'perform', 'impact', 'isolate', 'concentrate', 'hydrolyzed', 'casein',
-  'thigh', 'breast', 'wing', 'drumstick', 'liver',
-  'boneless', 'skinless', 'bone-in',
-  'high', 'rolled', 'instant', 'steel-cut', 'chunky', 'creamy'
-]);
-
-const GENERIC_BASE_TOKENS = new Set([
-  'protein', 'whey', 'chicken', 'oats', 'egg', 'eggs', 'rice', 'dal',
-  'butter', 'peanut', 'milk', 'bread', 'oil', 'powder', 'powdered'
-]);
-
-const PORTION_STOPWORDS = new Set([
-  'g', 'gm', 'gms', 'gram', 'grams', 'kg', 'kgs', 'ml', 'scoop', 'scoops',
-  'tbsp', 'tsp', 'piece', 'pieces', 'pc', 'pcs', 'serving', 'servings',
-  'cup', 'cups', 'plate', 'plates', 'bowl', 'bowls', 'of', 'in', 'with', 'and', 'the', 'a', 'for'
-]);
-
-function normalizeTokens(str) {
-  if (!str) return [];
-  return String(str)
-    .toLowerCase()
-    .replace(/[^\w\s-]/g, ' ')
-    .split(/[\s,]+/)
-    .map(t => t.trim())
-    .filter(t => t && !PORTION_STOPWORDS.has(t) && !/^\d+$/.test(t));
-}
-
-function hasConflict(userTokens, candidateTokens) {
-  const uSet = new Set(userTokens);
-  const cSet = new Set(candidateTokens);
-
-  for (const group of CONFLICT_GROUPS) {
-    const userInGroup = group.tokens.filter(t => uSet.has(t));
-    const candInGroup = group.tokens.filter(t => cSet.has(t));
-
-    // If both specify an attribute in the same conflict group, but have zero overlap -> HARD CONFLICT!
-    if (userInGroup.length > 0 && candInGroup.length > 0) {
-      const overlap = userInGroup.some(t => candInGroup.includes(t));
-      if (!overlap) {
-        return {
-          conflict: true,
-          reason: `Conflict in ${group.name}: user specified [${userInGroup.join(', ')}] but candidate has [${candInGroup.join(', ')}]`
-        };
-      }
-    }
-
-    // Critical asymmetric conflict:
-    // If user says "skinless" (without boneless), and candidate has "boneless" without skinless
-    if (group.name === 'bone_skin') {
-      if (uSet.has('skinless') && cSet.has('boneless') && !uSet.has('boneless')) {
-        return { conflict: true, reason: 'skinless query cannot match boneless candidate' };
-      }
-    }
-  }
-
-  return { conflict: false };
-}
-
-function scorePantryItem(userQuery, candidate) {
-  const userTokens = normalizeTokens(userQuery);
-  if (userTokens.length === 0) return { score: 0, disqualified: true };
-
-  const candItemTokens = normalizeTokens(candidate.itemName);
-  const candBrandTokens = normalizeTokens(candidate.brand);
-  const candAliasTokens = normalizeTokens(candidate.aliases);
-  const allCandTokens = Array.from(new Set([...candItemTokens, ...candBrandTokens, ...candAliasTokens]));
-  const candSet = new Set(allCandTokens);
-
-  // 1. Strict Conflict Guardrails
-  const conflictCheck = hasConflict(userTokens, allCandTokens);
-  if (conflictCheck.conflict) {
-    return { score: 0, disqualified: true, reason: conflictCheck.reason };
-  }
-
-  // 2. Must match at least the core food/brand identity
-  let matchCount = 0;
-  let score = 0;
-
-  for (const ut of userTokens) {
-    if (candSet.has(ut)) {
-      matchCount++;
-      if (DISTINCTIVE_TOKENS.has(ut)) {
-        score += 15; // High weight for distinctive tokens (perform, impact, thigh, breast)
-      } else if (candBrandTokens.includes(ut)) {
-        score += 10; // High weight for brand match (pintola, nakpro)
-      } else if (GENERIC_BASE_TOKENS.has(ut)) {
-        score += 4;  // Moderate weight for base tokens (chicken, oats, whey)
-      } else {
-        score += 6;
-      }
-    }
-  }
-
-  if (matchCount === 0) {
-    return { score: 0, disqualified: true, reason: 'No matching tokens' };
-  }
-
-  // 3. Token-Set Subset Matching
-  const isSubset = userTokens.every(ut => candSet.has(ut));
-  if (isSubset) {
-    score += 35; // Huge subset bonus! E.g. "pintola protein oats" in "pintola high protein oats"
-  }
-
-  // Exact full name match bonus
-  const normUserStr = userTokens.join(' ');
-  const normItemStr = candItemTokens.join(' ');
-  if (normItemStr.includes(normUserStr) || (candidate.aliases && candidate.aliases.toLowerCase().includes(normUserStr))) {
-    score += 25;
-  }
-
-  // Penalty if candidate has a distinctive token from a conflict group that user didn't mention
-  for (const ct of allCandTokens) {
-    if (DISTINCTIVE_TOKENS.has(ct) && !userTokens.includes(ct)) {
-      score -= 3;
-    }
-  }
-
-  return {
-    score,
-    disqualified: false,
-    isSubset,
-    matchedTokens: matchCount,
-    totalUserTokens: userTokens.length
-  };
-}
-
-function matchPantryItem(userQuery, pantryCatalog) {
-  if (!pantryCatalog || pantryCatalog.length === 0) return null;
-
-  let bestMatch = null;
-  let highestScore = 0;
-
-  for (const item of pantryCatalog) {
-    const res = scorePantryItem(userQuery, item);
-    if (!res.disqualified && res.score > highestScore) {
-      highestScore = res.score;
-      bestMatch = { item, ...res };
-    }
-  }
-
-  if (highestScore >= 15 && bestMatch) {
-    return {
-      matched: true,
-      item: bestMatch.item,
-      score: bestMatch.score
-    };
-  }
-
-  return {
-    matched: false,
-    item: null,
-    score: highestScore
-  };
-}
-
-// Analyze user food text (Pantry match OR Generic Whole Food USDA lookup)
+// Analyze user food text (Tier 1 Code Match -> Tier 2 Pantry-Only LLM -> Tier 3 AI Fallback)
 async function analyzeFoodInput(userText, pantryItems) {
-  const pantryMatchResult = matchPantryItem(userText, pantryItems);
-  const matchedCandidate = pantryMatchResult?.matched ? pantryMatchResult.item : null;
+  const route = await routePantryLookup(userText, pantryItems, callGemini);
+
+  if (route.status === 'PANTRY_ERROR') {
+    return { pantryError: true, reason: route.diag?.reason || 'Pantry sheet failed to load', diag: route.diag };
+  }
+
+  if (route.status === 'AMBIGUOUS') {
+    return { ambiguous: true, candidates: route.candidates, query: userText, diag: route.diag };
+  }
+
+  const matchedCandidate = route.status === 'MATCH' ? route.matchedItem : null;
 
   let prompt = '';
   if (matchedCandidate) {
@@ -929,29 +762,55 @@ function parsePantryRows(rawPantry) {
   return result;
 }
 
-// Fetch Pantry Catalog from Google Sheet (with In-Memory Caching for Instant Responses)
+// Fetch Pantry Catalog from Google Sheet (with Retry Guard & Stale-While-Error Cache)
 let _pantryCache = null;
 let _pantryCacheTime = 0;
 
-async function getPantryCatalog() {
+async function fetchPantryOnce() {
+  const res = await fetch(`${GOOGLE_SCRIPT_URL}?sheet=catalog`, { signal: AbortSignal.timeout(7000) });
+  if (!res.ok) {
+    throw new Error(`Pantry sheet HTTP ${res.status}`);
+  }
+  const items = await res.json();
+  const parsed = parsePantryRows(items);
+  if (!Array.isArray(parsed) || parsed.length === 0) {
+    throw new Error('Pantry sheet returned 0 items');
+  }
+  return parsed;
+}
+
+async function getPantryCatalog({ throwOnFailure = false } = {}) {
   const now = Date.now();
-  if (_pantryCache && (now - _pantryCacheTime < 15 * 60 * 1000)) {
+  if (_pantryCache && _pantryCache.length > 0 && (now - _pantryCacheTime < 15 * 60 * 1000)) {
     return _pantryCache;
   }
-  try {
-    const res = await fetch(`${GOOGLE_SCRIPT_URL}?sheet=catalog`, { signal: AbortSignal.timeout(2000) });
-    if (!res.ok) return _pantryCache || [];
-    const items = await res.json();
-    const parsed = parsePantryRows(items);
-    if (parsed.length > 0) {
+
+  let lastErr = null;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const parsed = await fetchPantryOnce();
       _pantryCache = parsed;
-      _pantryCacheTime = now;
+      _pantryCacheTime = Date.now();
+      return parsed;
+    } catch (err) {
+      lastErr = err;
+      console.warn(`Pantry fetch attempt ${attempt} failed:`, err.message);
+      if (attempt === 1) {
+        await new Promise(r => setTimeout(r, 600));
+      }
     }
-    return parsed;
-  } catch (err) {
-    console.error("Error fetching pantry catalog:", err.message);
-    return _pantryCache || [];
   }
+
+  if (_pantryCache && _pantryCache.length > 0) {
+    console.warn(`Using stale in-memory pantry cache (${_pantryCache.length} items) after fetch failure: ${lastErr?.message}`);
+    return _pantryCache;
+  }
+
+  console.error("CRITICAL: Pantry sheet failed to load after retry and no cache is available:", lastErr?.message);
+  if (throwOnFailure) {
+    throw new Error(`Pantry sheet could not be loaded (${lastErr?.message || 'unknown error'})`);
+  }
+  return [];
 }
 
 // Fetch Today's Nutrition Logs (Fast Path: checks local API first, falls back to raw sheet)
@@ -2372,8 +2231,46 @@ export default async function handler(req, res) {
       queryText = text.replace(/^\/log\s+/i, '').trim();
     }
 
-    const pantry = await getPantryCatalog();
+    let pantry;
+    try {
+      pantry = await getPantryCatalog({ throwOnFailure: true });
+    } catch (pantryErr) {
+      console.error("Pantry Load Integrity Guard triggered:", pantryErr.message);
+      await sendTelegramMessage(
+        chatId,
+        `⚠️ <b>Pantry sheet could not be loaded</b> (${pantryErr.message}).\nSkipping AI fallback so your saved pantry items aren't misestimated — please try again in a moment.`,
+        messageId
+      );
+      return res.status(200).send("OK");
+    }
+
     const analyzed = await analyzeFoodInput(queryText, pantry);
+
+    if (analyzed.pantryError) {
+      await sendTelegramMessage(
+        chatId,
+        `⚠️ <b>Pantry sheet could not be loaded</b> (${analyzed.reason}).\nSkipping AI fallback — please try again in a moment.`,
+        messageId
+      );
+      return res.status(200).send("OK");
+    }
+
+    if (analyzed.ambiguous && Array.isArray(analyzed.candidates) && analyzed.candidates.length > 0) {
+      const optionsText = analyzed.candidates
+        .slice(0, 4)
+        .map((c, idx) => {
+          const fullName = `${c.brand && c.brand !== 'Whole Food' ? c.brand + ' ' : ''}${c.itemName}`.trim();
+          return `${idx + 1}. <b>${fullName}</b> (${c.servingUnit || '1 serving'} • ${c.protein || 0}g P • ${c.calories || 0} kcal)`;
+        })
+        .join('\n');
+
+      await sendTelegramMessage(
+        chatId,
+        `🤔 <b>Multiple Pantry Matches Found</b> for <i>"${queryText}"</i>:\n\n${optionsText}\n\nPlease reply with the specific item name (e.g. <code>${analyzed.candidates[0].itemName}</code>) so I log the exact macros.`,
+        messageId
+      );
+      return res.status(200).send("OK");
+    }
 
     // Format vitals summary string
     const vitalsList = [];
