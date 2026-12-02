@@ -105,15 +105,11 @@ function calculateDayTargets({ mode = 'run', distanceKm = 10, durationMin = 60, 
   const bmr = 1625;
   const neat = 350;
 
-  // Physiological Energy Balance (No Double-Counting NEAT):
-  // State A: Watch Active Burn logged via Telegram (watchActiveBurn > 0):
-  //   Watch is worn 24/7 so it already measured NEAT + workouts. Total Target = BMR + watchActiveBurn.
-  // State B: No Watch Burn logged yet (watchActiveBurn == 0):
-  //   Total Target = BMR (1625) + Default NEAT (350) + Mode Workout Burn.
-  const hasWatchBurn = parseFloat(watchActiveBurn) > 0;
-  const calories = hasWatchBurn
-    ? (bmr + Math.round(parseFloat(watchActiveBurn)))
-    : (bmr + neat + burnKcal);
+  // Physiological Energy Balance (Planned-Floor + Watch-Override, Zero NEAT Double-Counting):
+  const parsedWatchBurn = Math.max(0, Math.round(parseFloat(watchActiveBurn) || 0));
+  const plannedActiveBurn = neat + burnKcal;
+  const effectiveActiveBurn = Math.max(plannedActiveBurn, parsedWatchBurn);
+  const calories = bmr + effectiveActiveBurn;
 
   const fats = isFast ? 50 : (mode === 'run' && distanceKm > 10
     ? Math.min(85, Math.round(65 + (distanceKm - 10) * 1.5))

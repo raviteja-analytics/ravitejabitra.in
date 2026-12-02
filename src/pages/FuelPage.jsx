@@ -147,17 +147,16 @@ export default function FuelPage() {
     const sweatReplacement = sweatHrs * sweatRate;
     const waterLiters = Math.min(4.5, Math.max(2.5, Math.round((2.5 + sweatReplacement) * 10) / 10));
 
-    // Physiological Energy Balance (No Double-Counting NEAT):
-    // State A — Watch Active Burn logged via Telegram (watchBurn > 0):
-    //   Do NOT add the fixed 350 kcal NEAT (since the watch already measured it).
-    //   Total Daily Target (TDEE) = BMR (1625) + watch_active_burn
-    // State B — No Watch Burn logged yet (watchBurn == 0):
-    //   Fall back to selected Day Mode estimate:
-    //   Total Daily Target (TDEE) = BMR (1625) + Default NEAT (350) + Mode Workout Burn
-    const hasWatchBurn = parseFloat(watchBurn) > 0;
-    const calories = hasWatchBurn
-      ? (bmr + Math.round(parseFloat(watchBurn)))
-      : (bmr + neatValue + burnKcal);
+    // Physiological Energy Balance (Planned-Floor + Watch-Override, Zero NEAT Double-Counting):
+    // - Planned Active Burn = Default NEAT (350) + Mode Workout Burn (e.g. 350 + 414 = 764 kcal for 6k run)
+    // - Mid-day partial watch syncs (e.g. 33 kcal before an evening run) must NOT drop your fueling target.
+    // - Once Watch Active Burn exceeds Planned Active Burn, Watch takes over (BMR + Watch Active Burn) with zero NEAT double-counting.
+    const parsedWatchBurn = Math.max(0, Math.round(parseFloat(watchBurn) || 0));
+    const hasWatchBurn = parsedWatchBurn > 0;
+    const plannedActiveBurn = neatValue + burnKcal;
+    const watchOverridesPlan = parsedWatchBurn > plannedActiveBurn;
+    const effectiveActiveBurn = Math.max(plannedActiveBurn, parsedWatchBurn);
+    const calories = bmr + effectiveActiveBurn;
 
     const fats = isFast ? 50 : (mode === 'run' && dist > 10
       ? Math.min(85, Math.round(65 + (dist - 10) * 1.5))
@@ -186,7 +185,9 @@ export default function FuelPage() {
       sweatRate,
       bmr,
       hasWatchBurn,
-      watchBurn: hasWatchBurn ? Math.round(parseFloat(watchBurn)) : 0
+      watchOverridesPlan,
+      plannedActiveBurn,
+      watchBurn: parsedWatchBurn
     };
   };
 
@@ -952,10 +953,14 @@ export default function FuelPage() {
             {/* 3. Active Workout / Watch Burn */}
             <div className="p-3.5 rounded-2xl bg-neutral-50 dark:bg-neutral-900 border border-neutral-100 dark:border-neutral-800">
               <span className="text-[10px] font-mono uppercase text-neutral-400 block flex items-center justify-between">
-                <span>{hasWatchBurn ? 'Watch Active Burn' : 'Estimated Active Burn'}</span>
-                {hasWatchBurn ? (
+                <span>{currentTargets.watchOverridesPlan ? 'Watch Active Burn' : (hasWatchBurn ? 'Planned Active Burn' : 'Estimated Active Burn')}</span>
+                {currentTargets.watchOverridesPlan ? (
                   <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-bold border border-emerald-500/20">
                     Watch Synced
+                  </span>
+                ) : hasWatchBurn ? (
+                  <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-600 dark:text-sky-400 font-bold border border-sky-500/20">
+                    Watch: {activeBurn} kcal
                   </span>
                 ) : (
                   <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-600 dark:text-amber-400 font-bold border border-amber-500/20">
@@ -964,12 +969,28 @@ export default function FuelPage() {
                 )}
               </span>
               <span className="text-lg font-black font-mono text-orange-500 block mt-0.5">
-                {(hasWatchBurn ? activeBurn : (neatValue + currentTargets.burnKcal)).toLocaleString()}{' '}
-                <span className="text-xs font-normal">kcal</span>
+                {currentTargets.watchOverridesPlan ? (
+                  <>
+                    {activeBurn.toLocaleString()} <span className="text-xs font-normal">kcal</span>
+                  </>
+                ) : hasWatchBurn ? (
+                  <>
+                    {activeBurn.toLocaleString()}{' '}
+                    <span className="text-xs font-normal text-neutral-400">
+                      / {currentTargets.plannedActiveBurn.toLocaleString()} kcal
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    {currentTargets.plannedActiveBurn.toLocaleString()} <span className="text-xs font-normal">kcal</span>
+                  </>
+                )}
               </span>
               <span className="text-[10px] text-neutral-400 block mt-0.5">
-                {hasWatchBurn
+                {currentTargets.watchOverridesPlan
                   ? 'Workouts + daily movement (NEAT)'
+                  : hasWatchBurn
+                  ? `Expected active burn (350 NEAT + ${currentTargets.burnKcal} Workout) • Target held steady`
                   : 'NEAT (350) + Mode Workout • Send watch burn to override'}
               </span>
             </div>
@@ -987,15 +1008,15 @@ export default function FuelPage() {
           </div>
 
           <div className="mt-3.5 p-3 rounded-2xl bg-neutral-100/70 dark:bg-neutral-900/60 border border-neutral-200/50 dark:border-neutral-800/80 flex items-start gap-2.5 text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
-            <Info className={`w-4 h-4 flex-shrink-0 mt-0.5 ${hasWatchBurn ? 'text-emerald-500' : 'text-sky-500'}`} />
+            <Info className={`w-4 h-4 flex-shrink-0 mt-0.5 ${currentTargets.watchOverridesPlan ? 'text-emerald-500' : 'text-sky-500'}`} />
             <span>
-              {hasWatchBurn ? (
+              {currentTargets.watchOverridesPlan ? (
                 <>
-                  <b>How Energy Balance is calculated (Watch-Synced):</b> Using the clinical <b>Mifflin-St Jeor equation</b> for your profile ({athleteProfile.gender}, {athleteProfile.age}y, {athleteProfile.heightCm}cm, {athleteProfile.weightKg}kg), <b>{bmrValue} kcal/day</b> covers resting organ function (BMR). Because you wear your smartwatch 24/7, its logged Active Burn (<b>{activeBurn.toLocaleString()} kcal</b>) covers all daily movement (NEAT + workouts), so <b>Total Burn = BMR ({bmrValue} kcal) + Watch Active Burn ({activeBurn.toLocaleString()} kcal) = {tdeeTarget.toLocaleString()} kcal</b> with <b>zero double-counting</b>.
+                  <b>How Energy Balance is calculated (Watch-Synced):</b> Using the clinical <b>Mifflin-St Jeor equation</b> for your profile ({athleteProfile.gender}, {athleteProfile.age}y, {athleteProfile.heightCm}cm, {athleteProfile.weightKg}kg), <b>{bmrValue} kcal/day</b> covers resting organ function (BMR). Because your watch Active Burn (<b>{activeBurn.toLocaleString()} kcal</b>) has exceeded your planned mode burn ({currentTargets.plannedActiveBurn.toLocaleString()} kcal), <b>Total Burn = BMR ({bmrValue} kcal) + Watch Active Burn ({activeBurn.toLocaleString()} kcal) = {tdeeTarget.toLocaleString()} kcal</b> with <b>zero NEAT double-counting</b>.
                 </>
               ) : (
                 <>
-                  <b>How BMR is calculated (Estimated Mode):</b> Using the clinical <b>Mifflin-St Jeor equation</b> for your profile ({athleteProfile.gender}, {athleteProfile.age}y, {athleteProfile.heightCm}cm, {athleteProfile.weightKg}kg), your body burns exactly <b>{bmrValue} kcal/day</b> at rest purely for breathing, organ function, and cellular metabolism. Until watch burn is logged, Total Burn uses <b>BMR ({bmrValue} kcal)</b> + <b>estimated NEAT (350 kcal)</b> + <b>selected day mode workout ({currentTargets.burnKcal.toLocaleString()} kcal) = {tdeeTarget.toLocaleString()} kcal</b>. Send watch active burn via Telegram to sync 24/7 tracking.
+                  <b>How Energy Balance is calculated (Planned-Floor Mode):</b> Using the clinical <b>Mifflin-St Jeor equation</b>, <b>{bmrValue} kcal/day</b> covers resting organ function (BMR) + <b>350 kcal NEAT</b> + <b>{currentTargets.burnKcal.toLocaleString()} kcal planned workout = {tdeeTarget.toLocaleString()} kcal</b>.{hasWatchBurn ? ` Your watch has logged ${activeBurn.toLocaleString()} kcal so far today, so the planned target stays locked as a floor for proper pre-run fueling and will only increase once watch burn exceeds ${currentTargets.plannedActiveBurn.toLocaleString()} kcal.` : ' Send watch active burn via Telegram/Health to sync live.'}
                 </>
               )}
             </span>
