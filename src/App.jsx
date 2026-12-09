@@ -7,6 +7,7 @@ import HomePage from './pages/HomePage';
 import FuelPage from './pages/FuelPage';
 import WaterPage from './pages/WaterPage';
 import TrackerPage from './pages/TrackerPage';
+import NarutoFuelAdminPage from './pages/NarutoFuelAdminPage';
 
 function ProtectedRoute({ unlocked, onUnlock, children }) {
   if (!unlocked) {
@@ -71,6 +72,7 @@ export default function App() {
                   </ProtectedRoute>
                 }
               />
+              <Route path="/narutofueladmin" element={<NarutoFuelAdminPage />} />
               {/* Fallback to home */}
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
