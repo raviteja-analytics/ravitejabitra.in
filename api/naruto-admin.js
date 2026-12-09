@@ -46,6 +46,20 @@ export default async function handler(req, res) {
           return res.status(401).json({ error: 'Vault locked. Please authenticate at /narutofueladmin.' });
         }
 
+        const urlObj = new URL(req.url || '/api/naruto-admin', 'http://localhost');
+        const rawRange = String(req.query?.range || urlObj.searchParams.get('range') || 'all').toLowerCase();
+        const range = ['1d', '7d', '30d', 'all'].includes(rawRange) ? rawRange : 'all';
+
+        const now = Date.now();
+        const dayMs = 24 * 60 * 60 * 1000;
+        const weekMs = 7 * dayMs;
+        let cutoffIso = null;
+        if (range === '1d') cutoffIso = new Date(now - dayMs).toISOString();
+        else if (range === '7d') cutoffIso = new Date(now - 7 * dayMs).toISOString();
+        else if (range === '30d') cutoffIso = new Date(now - 30 * dayMs).toISOString();
+
+        const cutoffFilter = cutoffIso ? `&created_at=gte.${encodeURIComponent(cutoffIso)}` : '';
+
         const [profiles, usageLogs, foodLogs] = await Promise.all([
           supaRest(
             supabaseUrl,
@@ -55,18 +69,14 @@ export default async function handler(req, res) {
           supaRest(
             supabaseUrl,
             serviceKey,
-            'ai_usage_logs?select=user_id,input_type,resolution_source,model_used,latency_ms,estimated_cost_inr,created_at&order=created_at.desc&limit=10000'
+            `ai_usage_logs?select=user_id,input_type,resolution_source,model_used,latency_ms,estimated_cost_inr,created_at${cutoffFilter}&order=created_at.desc&limit=10000`
           ),
           supaRest(
             supabaseUrl,
             serviceKey,
-            'food_logs?select=user_id,created_at&order=created_at.desc&limit=20000'
+            `food_logs?select=user_id,created_at${cutoffFilter}&order=created_at.desc&limit=20000`
           )
         ]);
-
-        const now = Date.now();
-        const dayMs = 24 * 60 * 60 * 1000;
-        const weekMs = 7 * dayMs;
 
         const foodCountByUser = {};
         const lastFoodByUser = {};
@@ -100,7 +110,12 @@ export default async function handler(req, res) {
           if (!log.user_id) return;
           if (!statsByUser[log.user_id]) {
             statsByUser[log.user_id] = {
+              totalLogs: 0,
               pantryHits: 0,
+              geminiCalls: 0,
+              claudeCalls: 0,
+              openaiCalls: 0,
+              failedCalls: 0,
               aiTextCalls: 0,
               aiPhotoCalls: 0,
               estCostInr: 0,
@@ -108,8 +123,14 @@ export default async function handler(req, res) {
             };
           }
           const st = statsByUser[log.user_id];
+          st.totalLogs += 1;
           if (src === 'pantry_cache') st.pantryHits += 1;
-          else if (src !== 'failed') {
+          else if (src === 'gemini') st.geminiCalls += 1;
+          else if (src === 'anthropic') st.claudeCalls += 1;
+          else if (src === 'openai') st.openaiCalls += 1;
+          else if (src === 'failed') st.failedCalls += 1;
+
+          if (src !== 'pantry_cache' && src !== 'failed') {
             if (log.input_type === 'photo') st.aiPhotoCalls += 1;
             else st.aiTextCalls += 1;
           }
@@ -124,7 +145,12 @@ export default async function handler(req, res) {
 
         const users = (profiles || []).map((p) => {
           const st = statsByUser[p.user_id] || {
+            totalLogs: 0,
             pantryHits: 0,
+            geminiCalls: 0,
+            claudeCalls: 0,
+            openaiCalls: 0,
+            failedCalls: 0,
             aiTextCalls: 0,
             aiPhotoCalls: 0,
             estCostInr: 0,
@@ -145,8 +171,13 @@ export default async function handler(req, res) {
             plan_tier: p.plan_tier || 'trial',
             plan_expires_at: p.plan_expires_at || null,
             ai_credits_remaining: Number.isFinite(Number(p.ai_credits_remaining)) ? Number(p.ai_credits_remaining) : 30,
+            total_logs: st.totalLogs,
             total_foods_logged: foodCountByUser[p.user_id] || 0,
             pantry_hits: st.pantryHits,
+            gemini_calls: st.geminiCalls,
+            claude_calls: st.claudeCalls,
+            openai_calls: st.openaiCalls,
+            failed_calls: st.failedCalls,
             ai_text_calls: st.aiTextCalls,
             ai_photo_calls: st.aiPhotoCalls,
             est_cost_inr: Math.round(st.estCostInr * 100) / 100,
@@ -158,6 +189,7 @@ export default async function handler(req, res) {
         const pantryHitRatePct = totalLogs > 0 ? Math.round((pantryHits / totalLogs) * 1000) / 10 : 0;
 
         return res.status(200).json({
+          range,
           kpis: {
             totalUsers: users.length,
             active24h,

@@ -45,6 +45,7 @@ export default function NarutoFuelAdminPage() {
   const [dataError, setDataError] = useState('');
   const [kpis, setKpis] = useState(null);
   const [users, setUsers] = useState([]);
+  const [range, setRange] = useState('all');
   const [search, setSearch] = useState('');
   const [sortKey, setSortKey] = useState('last_active');
   const [sortDir, setSortDir] = useState('desc');
@@ -52,11 +53,18 @@ export default function NarutoFuelAdminPage() {
   const [busyUserId, setBusyUserId] = useState('');
   const [actionMsg, setActionMsg] = useState('');
 
-  const loadTelemetry = async () => {
+  const TIMEFRAMES = [
+    { id: '1d', label: '1D' },
+    { id: '7d', label: '7D' },
+    { id: '30d', label: '30D' },
+    { id: 'all', label: 'All Time' }
+  ];
+
+  const loadTelemetry = async (targetRange = range) => {
     setLoadingData(true);
     setDataError('');
     try {
-      const res = await fetch('/api/naruto-admin?action=stats', { credentials: 'same-origin' });
+      const res = await fetch(`/api/naruto-admin?action=stats&range=${encodeURIComponent(targetRange)}`, { credentials: 'same-origin' });
       const json = await res.json();
       if (res.status === 401 || res.status === 403) {
         setUnlocked(false);
@@ -293,9 +301,32 @@ export default function NarutoFuelAdminPage() {
               Backup Telemetry • Unlocked
             </span>
           </div>
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <div className="inline-flex items-center p-1 rounded-xl bg-zinc-950 border border-white/10">
+              {TIMEFRAMES.map((tf) => {
+                const active = range === tf.id;
+                return (
+                  <button
+                    key={tf.id}
+                    type="button"
+                    disabled={loadingData}
+                    onClick={() => {
+                      setRange(tf.id);
+                      loadTelemetry(tf.id);
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold transition-colors ${
+                      active
+                        ? 'bg-[#cc0000] text-white shadow-sm'
+                        : 'text-neutral-400 hover:text-white'
+                    }`}
+                  >
+                    {tf.label}
+                  </button>
+                );
+              })}
+            </div>
             <button
-              onClick={loadTelemetry}
+              onClick={() => loadTelemetry(range)}
               disabled={loadingData}
               className="px-3.5 py-2 rounded-xl bg-white/5 border border-white/10 text-xs font-bold flex items-center gap-1.5 text-neutral-200 hover:border-white/25"
             >
@@ -329,37 +360,41 @@ export default function NarutoFuelAdminPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="p-5 rounded-3xl bg-[#0b0b0c] border border-white/10 space-y-1.5">
               <div className="flex items-center justify-between text-[11px] font-mono uppercase text-neutral-400">
-                <span>Total Users</span>
+                <span>Total Logs ({TIMEFRAMES.find((t) => t.id === range)?.label || 'All Time'})</span>
                 <Users className="w-4 h-4 text-sky-400" />
               </div>
-              <div className="text-2xl font-black font-mono text-white">{kpis.totalUsers}</div>
+              <div className="text-2xl font-black font-mono text-white">{kpis.totalLogs.toLocaleString()}</div>
               <div className="text-[11px] font-mono text-neutral-400">
-                Active: <b className="text-emerald-400">{kpis.active24h}</b> (24h) • <b className="text-sky-400">{kpis.active7d}</b> (7d)
+                Users: <b className="text-white">{kpis.totalUsers}</b> • Active: <b className="text-emerald-400">{kpis.active24h}</b> (24h) / <b className="text-sky-400">{kpis.active7d}</b> (7d)
               </div>
             </div>
 
             <div className="p-5 rounded-3xl bg-[#0b0b0c] border border-white/10 space-y-1.5">
               <div className="flex items-center justify-between text-[11px] font-mono uppercase text-neutral-400">
-                <span>Pantry Cache Hit Rate</span>
+                <span>Pantry Hits (₹0)</span>
                 <Database className="w-4 h-4 text-emerald-400" />
               </div>
-              <div className="text-2xl font-black font-mono text-emerald-400">{kpis.pantryHitRatePct}%</div>
+              <div className="text-2xl font-black font-mono text-emerald-400">
+                {kpis.pantryHits.toLocaleString()}{' '}
+                <span className="text-sm font-bold text-emerald-300/80">({kpis.pantryHitRatePct}%)</span>
+              </div>
               <div className="text-[11px] font-mono text-neutral-400">
-                {kpis.pantryHits.toLocaleString()} / {kpis.totalLogs.toLocaleString()} meals served at ₹0
+                {kpis.pantryHitRatePct}% cache hit rate • served at ₹0
               </div>
             </div>
 
             <div className="p-5 rounded-3xl bg-[#0b0b0c] border border-white/10 space-y-1.5">
               <div className="flex items-center justify-between text-[11px] font-mono uppercase text-neutral-400">
-                <span>Provider Split</span>
+                <span>API Calls Breakdown</span>
                 <Zap className="w-4 h-4 text-amber-400" />
               </div>
               <div className="text-lg font-black font-mono text-white">
-                {kpis.geminiCalls} <span className="text-xs font-normal text-neutral-400">Gem</span> •{' '}
-                {kpis.anthropicCalls} <span className="text-xs font-normal text-amber-400">Claude</span>
+                <span className="text-sky-400">{kpis.geminiCalls}</span> <span className="text-xs font-normal text-neutral-400">Gemini</span> •{' '}
+                <span className="text-amber-400">{kpis.anthropicCalls}</span> <span className="text-xs font-normal text-neutral-400">Claude</span>
               </div>
               <div className="text-[11px] font-mono text-neutral-400">
-                OpenAI: {kpis.openaiCalls} • Failed: <span className="text-rose-400">{kpis.failedCalls}</span>
+                Failed: <span className="text-rose-400 font-bold">{kpis.failedCalls}</span>
+                {kpis.openaiCalls > 0 ? ` • OpenAI: ${kpis.openaiCalls}` : ''}
               </div>
             </div>
 
@@ -370,7 +405,7 @@ export default function NarutoFuelAdminPage() {
               </div>
               <div className="text-2xl font-black font-mono text-white">₹{Number(kpis.totalCostInr || 0).toFixed(2)}</div>
               <div className="text-[11px] font-mono text-neutral-400">
-                Across all logged AI text &amp; photo calls
+                Window: {TIMEFRAMES.find((t) => t.id === range)?.label || 'All Time'}
               </div>
             </div>
           </div>
@@ -403,10 +438,10 @@ export default function NarutoFuelAdminPage() {
                     { key: 'user_id', label: 'User ID' },
                     { key: 'plan_tier', label: 'Plan & Expiry' },
                     { key: 'ai_credits_remaining', label: 'Credits Left' },
-                    { key: 'total_foods_logged', label: 'Foods' },
+                    { key: 'total_logs', label: 'Total Logs' },
                     { key: 'pantry_hits', label: 'Pantry (₹0)' },
-                    { key: 'ai_text_calls', label: 'AI Text' },
-                    { key: 'ai_photo_calls', label: 'AI Photo' },
+                    { key: 'gemini_calls', label: 'Gemini' },
+                    { key: 'claude_calls', label: 'Claude' },
                     { key: 'est_cost_inr', label: 'Est. ₹' },
                     { key: 'last_active', label: 'Last Active' }
                   ].map((col) => (
@@ -462,10 +497,20 @@ export default function NarutoFuelAdminPage() {
                         {expiry && <div className="text-[10px] font-mono text-neutral-500 mt-0.5">{expiry}</div>}
                       </td>
                       <td className="py-3 px-2 font-mono font-bold text-amber-400">{u.ai_credits_remaining}</td>
-                      <td className="py-3 px-2 font-mono text-white">{u.total_foods_logged}</td>
-                      <td className="py-3 px-2 font-mono text-emerald-400">{u.pantry_hits}</td>
-                      <td className="py-3 px-2 font-mono text-sky-400">{u.ai_text_calls}</td>
-                      <td className="py-3 px-2 font-mono text-purple-400">{u.ai_photo_calls}</td>
+                      <td
+                        className="py-3 px-2 font-mono text-white"
+                        title={`AI Text: ${u.ai_text_calls || 0} • AI Photo: ${u.ai_photo_calls || 0} • Food rows: ${u.total_foods_logged || 0}`}
+                      >
+                        <div className="font-bold">{u.total_logs ?? 0}</div>
+                        {(u.ai_text_calls > 0 || u.ai_photo_calls > 0) && (
+                          <div className="text-[10px] text-neutral-500">
+                            {u.ai_text_calls || 0}T / {u.ai_photo_calls || 0}P
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-2 font-mono text-emerald-400 font-bold">{u.pantry_hits ?? 0}</td>
+                      <td className="py-3 px-2 font-mono text-sky-400 font-bold">{u.gemini_calls ?? 0}</td>
+                      <td className="py-3 px-2 font-mono text-amber-400 font-bold">{u.claude_calls ?? 0}</td>
                       <td className="py-3 px-2 font-mono text-white">₹{Number(u.est_cost_inr || 0).toFixed(2)}</td>
                       <td className="py-3 px-2 font-mono text-[11px] text-neutral-400 whitespace-nowrap">
                         {formatShortDate(u.last_active)}
