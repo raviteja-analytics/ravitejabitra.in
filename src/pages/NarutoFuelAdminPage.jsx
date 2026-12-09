@@ -56,7 +56,7 @@ export default function NarutoFuelAdminPage() {
     setLoadingData(true);
     setDataError('');
     try {
-      const res = await fetch('/api/naruto-admin-data', { credentials: 'same-origin' });
+      const res = await fetch('/api/naruto-admin?action=stats', { credentials: 'same-origin' });
       const json = await res.json();
       if (res.status === 401 || res.status === 403) {
         setUnlocked(false);
@@ -75,7 +75,7 @@ export default function NarutoFuelAdminPage() {
   useEffect(() => {
     const checkStatus = async () => {
       try {
-        const res = await fetch('/api/naruto-admin-auth', { credentials: 'same-origin' });
+        const res = await fetch('/api/naruto-admin?action=status', { credentials: 'same-origin' });
         const json = await res.json();
         if (json.unlocked) {
           setUnlocked(true);
@@ -95,11 +95,11 @@ export default function NarutoFuelAdminPage() {
     setAuthError('');
     setUnlocking(true);
     try {
-      const res = await fetch('/api/naruto-admin-auth', {
+      const res = await fetch('/api/naruto-admin', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify({ email: email.trim(), accountPassword, vaultPassword })
+        body: JSON.stringify({ action: 'login', email: email.trim(), accountPassword, vaultPassword })
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Unlock failed');
@@ -116,7 +116,7 @@ export default function NarutoFuelAdminPage() {
   };
 
   const handleLockVault = async () => {
-    await fetch('/api/naruto-admin-auth', {
+    await fetch('/api/naruto-admin', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'same-origin',
@@ -131,11 +131,11 @@ export default function NarutoFuelAdminPage() {
     setBusyUserId(userId);
     setActionMsg('');
     try {
-      const res = await fetch('/api/naruto-admin-data', {
+      const res = await fetch('/api/naruto-admin', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify({ userId, action })
+        body: JSON.stringify({ action: 'topup', userId, op: action })
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Action failed');
