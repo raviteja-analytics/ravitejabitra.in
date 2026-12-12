@@ -14,6 +14,7 @@ export default function Navbar({ onLock }) {
     { label: 'About', path: '/#chapter' },
     { label: 'Hydro 4L', path: '/water', color: '#007aff' },
     { label: 'Fuel ⚡', path: '/nutrition', color: '#34c759' },
+    { label: 'Shoes', path: '/shoes', color: '#f43f5e' },
     { label: 'Engine', path: '/tracker' },
     { label: 'Connect', path: '/#connect' }
   ];

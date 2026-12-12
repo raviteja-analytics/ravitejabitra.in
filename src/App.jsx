@@ -7,6 +7,7 @@ import HomePage from './pages/HomePage';
 import FuelPage from './pages/FuelPage';
 import WaterPage from './pages/WaterPage';
 import TrackerPage from './pages/TrackerPage';
+import ShoesPage from './pages/ShoesPage';
 import NarutoFuelAdminPage from './pages/NarutoFuelAdminPage';
 
 function ProtectedRoute({ unlocked, onUnlock, children }) {
@@ -48,6 +49,7 @@ export default function App() {
           <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 pt-24 pb-16">
             <Routes>
               <Route path="/" element={<HomePage />} />
+              <Route path="/shoes" element={<ShoesPage />} />
               <Route
                 path="/nutrition"
                 element={
