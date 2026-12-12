@@ -10,8 +10,17 @@ import {
   sanitizeFoodQuery,
   deduplicateCandidates,
   resolvePendingDisambiguation,
-  extractPortionPrefix
+  extractPortionPrefix,
+  scalePantryPortionInCode
 } from './_pantryRouter.js';
+
+function formatBrandItem(brand, itemName) {
+  const b = String(brand || '').trim();
+  const n = String(itemName || '').trim();
+  if (!b || b.toLowerCase() === 'whole food') return n;
+  if (n.toLowerCase().startsWith(b.toLowerCase())) return n;
+  return `${b} ${n}`;
+}
 
 const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_FUEL_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN;
 const AUTHORIZED_USER_ID = process.env.TELEGRAM_AUTHORIZED_USER_ID || "1288863066";
@@ -587,6 +596,14 @@ async function analyzeFoodInput(userText, pantryItems, options = {}) {
     }
 
     matchedCandidate = route.status === 'MATCH' ? route.matchedItem : null;
+  }
+
+  // Deterministic pure-JS scaling for Pantry Matches (prevents AI 10x/100x math hallucinations)
+  if (matchedCandidate) {
+    const scaled = scalePantryPortionInCode(cleanedText, matchedCandidate);
+    if (scaled) {
+      return scaled;
+    }
   }
 
   let prompt = '';
@@ -1205,9 +1222,9 @@ export default async function handler(req, res) {
 
         const shortToken = storePendingFood(compactPayload);
         const vitalsPreview = vitalsList.length > 0 ? `💊 <b>Vitals:</b> <i>${vitalsSummary}</i>\n` : "";
-        const matchTag = `📦 <b>Pantry Match:</b> ${compactPayload.brand && compactPayload.brand !== 'Whole Food' ? compactPayload.brand + ' ' : ''}${compactPayload.itemName}\n`;
+        const matchTag = `📦 <b>Pantry Match:</b> ${formatBrandItem(compactPayload.brand, compactPayload.itemName)}\n`;
         const previewMsg = `🍽️ <b>Nutrition Analysis:</b>\n` +
-          `<b>${compactPayload.quantity} ${compactPayload.servingUnit} ${compactPayload.brand && compactPayload.brand !== 'Whole Food' ? compactPayload.brand + ' ' : ''}${compactPayload.itemName}</b>\n` +
+          `<b>${compactPayload.quantity} ${compactPayload.servingUnit} ${formatBrandItem(compactPayload.brand, compactPayload.itemName)}</b>\n` +
           matchTag + `\n` +
           `• 🥩 <b>Protein:</b> <b>${compactPayload.protein}g</b> • 🍞 <b>Carbs:</b> ${compactPayload.carbs}g\n` +
           `• 🥑 <b>Fats:</b> ${compactPayload.fats}g • 🍬 <b>Sugar:</b> ${compactPayload.sugar}g • 🌾 <b>Fiber:</b> ${compactPayload.fiber}g\n` +
@@ -1316,10 +1333,10 @@ export default async function handler(req, res) {
         const logPromise = logFoodToDailySheet(item, dateStr, timeStr, `${item.quantity} ${item.servingUnit} ${item.itemName}`);
 
         const matchTag = item.matchedPantry
-          ? `📦 <b>Pantry Match:</b> ${item.brand && item.brand !== 'Whole Food' ? item.brand + ' ' : ''}${item.itemName}\n`
+          ? `📦 <b>Pantry Match:</b> ${formatBrandItem(item.brand, item.itemName)}\n`
           : `🤖 <b>AI Estimate</b> (Not in pantry)\n`;
 
-        const confirmation = `⚡ <b>Logged: ${item.quantity} ${item.servingUnit} ${item.brand && item.brand !== 'Whole Food' ? item.brand + ' ' : ''}${item.itemName}</b>\n` +
+        const confirmation = `⚡ <b>Logged: ${item.quantity} ${item.servingUnit} ${formatBrandItem(item.brand, item.itemName)}</b>\n` +
           matchTag + `\n` +
           `• 🥩 +<b>${item.protein || 0}g</b> Protein • 🍞 +${item.carbs || 0}g Carbs\n` +
           `• 🥑 +${item.fats || 0}g Fat • 🍬 +${item.sugar || 0}g Sugar\n` +

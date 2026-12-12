@@ -712,3 +712,136 @@ export async function routePantryLookup(userQuery, pantryCatalog, callGeminiFn, 
     diag
   };
 }
+
+function parseQtyToken(str) {
+  const s = String(str || '').trim();
+  const fracMatch = s.match(/^(\d+)\s*\/\s*(\d+)$/);
+  if (fracMatch) {
+    const den = parseFloat(fracMatch[2]);
+    return den > 0 ? parseFloat(fracMatch[1]) / den : 1;
+  }
+  const mixedMatch = s.match(/^(\d+)\s+(\d+)\s*\/\s*(\d+)$/);
+  if (mixedMatch) {
+    const den = parseFloat(mixedMatch[3]);
+    return den > 0 ? parseFloat(mixedMatch[1]) + (parseFloat(mixedMatch[2]) / den) : 1;
+  }
+  return parseFloat(s) || 1;
+}
+
+function toBaseGramsOrMl(qty, unit) {
+  const u = String(unit || '').toLowerCase();
+  if (u === 'kg' || u === 'kilogram' || u === 'kilograms') return { val: qty * 1000, kind: 'g' };
+  if (u === 'g' || u === 'gm' || u === 'gms' || u === 'gram' || u === 'grams') return { val: qty, kind: 'g' };
+  if (u === 'l' || u === 'liter' || u === 'liters' || u === 'litre' || u === 'litres') return { val: qty * 1000, kind: 'ml' };
+  if (u === 'ml') return { val: qty, kind: 'ml' };
+  return null;
+}
+
+function scaleVitalsToObject(vitalsStr, multiplier) {
+  const out = {};
+  if (!vitalsStr || !Number.isFinite(multiplier) || multiplier <= 0) return out;
+  for (const part of String(vitalsStr).split('|')) {
+    const idx = part.indexOf(':');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    const valRaw = part.slice(idx + 1).trim();
+    if (!key || !valRaw) continue;
+    const m = valRaw.match(/^([\d.]+)\s*(.*)$/);
+    if (!m) {
+      out[key] = valRaw;
+      continue;
+    }
+    const scaledVal = Math.round((parseFloat(m[1]) || 0) * multiplier * 10) / 10;
+    out[key] = `${scaledVal}${m[2] ? ' ' + m[2].trim() : ''}`;
+  }
+  return out;
+}
+
+/**
+ * Pure-JS portion scaler for Pantry items (never sends pantry math to AI).
+ * Supports g/kg, ml/l, counts (scoop/capsule/piece/egg), multipliers (2x), and fractions (1/4 tbsp).
+ */
+export function scalePantryPortionInCode(queryText, item) {
+  if (!item) return null;
+  const q = String(queryText || '').trim().toLowerCase();
+
+  const baseWeightStr = String(item.servingWeight || item.servingUnit || '').trim();
+  const baseUnitStr = String(item.servingUnit || '').trim();
+
+  // Match base gram/ml weight inside servingUnit or servingWeight (e.g. "100 ml", "1 scoop (33g)", "100")
+  const gramOrMlBase =
+    baseUnitStr.match(/(\d+(?:\.\d+)?)\s*(kg|g|gm|gms|grams?|ml|l|liters?|litres?)\b/i) ||
+    baseWeightStr.match(/(\d+(?:\.\d+)?)\s*(kg|g|gm|gms|grams?|ml|l|liters?|litres?)\b/i);
+
+  // If servingWeight is bare number like "100" and servingUnit has ml/g, inherit unit from servingUnit
+  const bareBaseNum = !gramOrMlBase && /^\d+(?:\.\d+)?$/.test(baseWeightStr) ? parseFloat(baseWeightStr) : null;
+  const countBase = baseUnitStr.match(/^(\d+(?:\.\d+)?)\s*(scoop|scoops|capsule|capsules|cap|caps|tablet|tablets|tab|tabs|piece|pieces|pcs|pc|egg|eggs|slice|slices|tbsp|tsp|cup|cups|bowl|bowls|serving|servings)\b/i);
+
+  const userMatch = q.match(/(?:^|\b)(\d+\s+\d+\/\d+|\d+\/\d+|\d+(?:\.\d+)?)\s*(kg|g|gm|gms|grams?|ml|l|liters?|litres?|x|scoop|scoops|capsule|capsules|cap|caps|tablet|tablets|tab|tabs|piece|pieces|pcs|pc|egg|eggs|slice|slices|tbsp|tsp|cup|cups|bowl|bowls|serving|servings)?\b/i);
+
+  let multiplier = null;
+  let displayQty = 1;
+  let displayUnit = item.servingUnit || 'serving';
+
+  if (userMatch) {
+    const userQty = parseQtyToken(userMatch[1]);
+    const userUnit = (userMatch[2] || '').toLowerCase();
+    displayQty = userQty;
+
+    if (userUnit === 'x') {
+      multiplier = userQty;
+      displayUnit = item.servingUnit || 'serving';
+    } else if (userUnit && ['kg', 'g', 'gm', 'gms', 'gram', 'grams', 'ml', 'l', 'liter', 'liters', 'litre', 'litres'].includes(userUnit)) {
+      const userMass = toBaseGramsOrMl(userQty, userUnit);
+      const baseMass = gramOrMlBase
+        ? toBaseGramsOrMl(parseFloat(gramOrMlBase[1]), gramOrMlBase[2])
+        : (bareBaseNum ? { val: bareBaseNum, kind: userMass.kind } : null);
+
+      if (userMass && baseMass && userMass.val > 0 && baseMass.val > 0 && userMass.kind === baseMass.kind) {
+        multiplier = userMass.val / baseMass.val;
+        displayQty = userUnit === 'kg' || userUnit === 'l' || userUnit === 'liter' || userUnit === 'liters' || userUnit === 'litre' || userUnit === 'litres'
+          ? userMass.val
+          : userQty;
+        displayUnit = baseMass.kind;
+      }
+    } else if (countBase) {
+      const baseCount = parseFloat(countBase[1]) || 1;
+      const norm = (u) => u.replace(/s$/, '').replace(/^cap$/, 'capsule').replace(/^tab$/, 'tablet').replace(/^pcs?$/, 'piece');
+      if (!userUnit || norm(userUnit) === norm(countBase[2])) {
+        multiplier = userQty / baseCount;
+        displayUnit = countBase[2];
+      }
+    } else if (!userUnit) {
+      // Bare number like "2 storia" -> 2 servings
+      multiplier = userQty;
+      displayUnit = item.servingUnit || 'serving';
+    }
+  } else {
+    // No explicit quantity in text (e.g. "storia tender coconut water") -> 1 serving
+    multiplier = 1;
+    displayQty = 1;
+    displayUnit = item.servingUnit || 'serving';
+  }
+
+  if (multiplier === null || !Number.isFinite(multiplier) || multiplier <= 0) {
+    return null;
+  }
+
+  return {
+    matchedPantry: true,
+    itemName: item.itemName,
+    brand: item.brand,
+    category: item.category || 'Pantry',
+    quantity: Math.round(displayQty * 100) / 100,
+    servingUnit: displayUnit,
+    pantryServingUnit: item.servingUnit,
+    calories: Math.round((Number(item.calories) || 0) * multiplier),
+    protein: Math.round((Number(item.protein) || 0) * multiplier * 10) / 10,
+    carbs: Math.round((Number(item.carbs) || 0) * multiplier * 10) / 10,
+    fats: Math.round((Number(item.fats) || 0) * multiplier * 10) / 10,
+    fiber: Math.round((Number(item.fiber) || 0) * multiplier * 10) / 10,
+    sugar: Math.round((Number(item.sugar) || 0) * multiplier * 10) / 10,
+    vitalNutrients: scaleVitalsToObject(item.vitals || '', multiplier),
+    aliases: item.aliases || ''
+  };
+}
