@@ -2,11 +2,46 @@ import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { RefreshCw, Footprints, Gauge, Calendar, CheckCircle2, AlertTriangle } from 'lucide-react';
 
+const ADIDAS_VIEWS = [
+  { id: 'side', label: 'Side View', src: '/shoes/adidas-supernova-rise-3.png' },
+  { id: 'front', label: 'Front View', src: '/shoes/adidas-supernova-rise-3-angle.png' },
+  { id: 'rear', label: 'Rear View', src: '/shoes/adidas-supernova-rise-3-rear.png' }
+];
+
+function getShoeMeta(name = '') {
+  const n = name.toLowerCase();
+  if (n.includes('ekiden') || n.includes('deviate')) {
+    return {
+      type: 'video',
+      videoSrc: '/shoes/Puma%20Deviate%20Nitro%203%20Ekiden.mp4',
+      desc: 'Plated speed trainer featuring double-layer NITRO Elite foam and a carbon-composite PWRPLATE. Engineered for tempo runs and race-day performance.'
+    };
+  }
+  if (n.includes('asics') || n.includes('gt-2000')) {
+    return {
+      type: 'video',
+      videoSrc: '/shoes/Asics%20GT%202000-13.mp4',
+      desc: 'Reliable daily stability trainer featuring PureGEL technology and FF BLAST PLUS cushioning for soft landings and smooth transitions.'
+    };
+  }
+  if (n.includes('adidas') || n.includes('supernova') || n.includes('rise')) {
+    return {
+      type: 'adidas_gallery',
+      desc: 'Daily comfort trainer engineered with responsive Dreamstrike+ super-foam and dense foam Support Rods for effortless transitions and everyday mileage.'
+    };
+  }
+  return {
+    type: 'icon',
+    desc: 'Active running shoe in training rotation.'
+  };
+}
+
 export default function ShoesPage() {
   const [shoes, setShoes] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [source, setSource] = useState('GoogleSheets');
+  const [adidasView, setAdidasView] = useState(ADIDAS_VIEWS[0].src);
 
   const fetchShoes = async () => {
     setLoading(true);
@@ -91,22 +126,84 @@ export default function ShoesPage() {
         </div>
       )}
 
-      {/* Shoe Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+      {/* Shoe Cards with Original Motion Videos & Multi-Angle Gallery */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
         {shoes.map((shoe) => {
           const dist = Math.round((Number(shoe.total_distance_km) || 0) * 10) / 10;
           const goal = Number(shoe.goal_km) || 700;
           const pct = Math.min(100, Math.round((dist / goal) * 100));
           const remaining = Math.max(0, Math.round((goal - dist) * 10) / 10);
           const nearRetire = pct >= 80;
+          const meta = getShoeMeta(shoe.name);
 
           return (
             <div
               key={shoe.name}
-              className="p-6 rounded-3xl bg-white/85 dark:bg-neutral-900/70 border border-black/[0.06] dark:border-white/[0.08] backdrop-blur-xl shadow-lg space-y-4 flex flex-col justify-between"
+              className="rounded-3xl bg-white/85 dark:bg-neutral-900/70 border border-black/[0.06] dark:border-white/[0.08] backdrop-blur-xl shadow-lg overflow-hidden flex flex-col justify-between"
             >
-              <div className="space-y-3">
-                <div className="flex items-start justify-between gap-2">
+              {/* Visual Media Showcase */}
+              {meta.type === 'video' && (
+                <div className="relative w-full aspect-[4/5] bg-black overflow-hidden">
+                  <video
+                    src={meta.videoSrc}
+                    autoPlay
+                    loop
+                    muted
+                    playsInline
+                    className="w-full h-full object-cover"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent pointer-events-none" />
+                  <span className={`absolute top-3 right-3 px-2.5 py-1 rounded-full text-[10px] font-mono font-bold uppercase flex items-center gap-1 backdrop-blur-md ${
+                    nearRetire
+                      ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                      : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                  }`}>
+                    {nearRetire ? <AlertTriangle className="w-3 h-3" /> : <CheckCircle2 className="w-3 h-3" />}
+                    <span>{nearRetire ? 'Retire Soon' : 'Healthy'}</span>
+                  </span>
+                </div>
+              )}
+
+              {meta.type === 'adidas_gallery' && (
+                <div className="relative w-full aspect-[4/5] bg-gradient-to-b from-slate-900 to-black p-4 flex flex-col items-center justify-between">
+                  <span className={`self-end px-2.5 py-1 rounded-full text-[10px] font-mono font-bold uppercase flex items-center gap-1 ${
+                    nearRetire
+                      ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                      : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                  }`}>
+                    {nearRetire ? <AlertTriangle className="w-3 h-3" /> : <CheckCircle2 className="w-3 h-3" />}
+                    <span>{nearRetire ? 'Retire Soon' : 'Healthy'}</span>
+                  </span>
+
+                  <img
+                    src={adidasView}
+                    alt={shoe.name}
+                    className="w-full max-h-56 object-contain drop-shadow-[0_14px_22px_rgba(0,0,0,0.65)] transition-all duration-300"
+                  />
+
+                  <div className="flex items-center gap-2">
+                    {ADIDAS_VIEWS.map((v) => (
+                      <button
+                        key={v.id}
+                        type="button"
+                        onClick={() => setAdidasView(v.src)}
+                        title={v.label}
+                        className={`w-10 h-10 rounded-lg border p-1 bg-slate-900/90 transition-all ${
+                          adidasView === v.src
+                            ? 'border-rose-500 ring-1 ring-rose-500/50'
+                            : 'border-white/15 hover:border-white/40'
+                        }`}
+                      >
+                        <img src={v.src} alt={v.label} className="w-full h-full object-contain" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Card Body */}
+              <div className="p-6 space-y-4 flex-1 flex flex-col justify-between">
+                <div className="space-y-2.5">
                   <div>
                     <h2 className="text-lg font-black tracking-tight text-neutral-900 dark:text-white leading-snug">
                       {shoe.name}
@@ -116,42 +213,38 @@ export default function ShoesPage() {
                       <span>{shoe.latest_date || 'Active'}</span>
                     </div>
                   </div>
-                  <span className={`px-2.5 py-1 rounded-full text-[10px] font-mono font-bold uppercase flex items-center gap-1 shrink-0 ${
-                    nearRetire
-                      ? 'bg-amber-500/15 text-amber-500 border border-amber-500/30'
-                      : 'bg-emerald-500/15 text-emerald-500 border border-emerald-500/30'
-                  }`}>
-                    {nearRetire ? <AlertTriangle className="w-3 h-3" /> : <CheckCircle2 className="w-3 h-3" />}
-                    <span>{nearRetire ? 'Retire Soon' : 'Healthy'}</span>
+
+                  <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">
+                    {meta.desc}
+                  </p>
+
+                  <div className="pt-1">
+                    <div className="flex items-baseline justify-between font-mono mb-2">
+                      <span className="text-2xl font-black text-neutral-900 dark:text-white">
+                        {dist.toFixed(1)} <span className="text-xs font-normal text-neutral-500">km</span>
+                      </span>
+                      <span className="text-xs text-neutral-500">
+                        {pct}% of {goal} km
+                      </span>
+                    </div>
+                    <div className="w-full h-2.5 rounded-full bg-neutral-200 dark:bg-neutral-800 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-700 ${
+                          nearRetire ? 'bg-amber-500' : 'bg-gradient-to-r from-rose-500 to-amber-500'
+                        }`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="pt-3 border-t border-black/[0.06] dark:border-white/[0.06] flex items-center justify-between text-[11px] font-mono text-neutral-500">
+                  <span className="flex items-center gap-1">
+                    <Gauge className="w-3.5 h-3.5 text-rose-500" />
+                    <span>{remaining} km left</span>
                   </span>
+                  <span>{shoe.entries_count || 0} logged</span>
                 </div>
-
-                <div className="pt-2">
-                  <div className="flex items-baseline justify-between font-mono mb-2">
-                    <span className="text-2xl font-black text-neutral-900 dark:text-white">
-                      {dist.toFixed(1)} <span className="text-xs font-normal text-neutral-500">km</span>
-                    </span>
-                    <span className="text-xs text-neutral-500">
-                      {pct}% of {goal} km
-                    </span>
-                  </div>
-                  <div className="w-full h-2.5 rounded-full bg-neutral-200 dark:bg-neutral-800 overflow-hidden">
-                    <div
-                      className={`h-full rounded-full transition-all duration-700 ${
-                        nearRetire ? 'bg-amber-500' : 'bg-gradient-to-r from-rose-500 to-amber-500'
-                      }`}
-                      style={{ width: `${pct}%` }}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="pt-3 border-t border-black/[0.06] dark:border-white/[0.06] flex items-center justify-between text-[11px] font-mono text-neutral-500">
-                <span className="flex items-center gap-1">
-                  <Gauge className="w-3.5 h-3.5 text-rose-500" />
-                  <span>{remaining} km left</span>
-                </span>
-                <span>{shoe.entries_count || 0} logged</span>
               </div>
             </div>
           );
