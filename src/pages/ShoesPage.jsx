@@ -26,7 +26,8 @@ function getShoeMeta(name = '') {
   }
   if (n.includes('adidas') || n.includes('supernova') || n.includes('rise')) {
     return {
-      type: 'adidas_gallery',
+      type: 'video',
+      videoSrc: '/shoes/adidas_supernova_rise3.mp4',
       desc: 'Daily comfort trainer engineered with responsive Dreamstrike+ super-foam and dense foam Support Rods for effortless transitions and everyday mileage.'
     };
   }
