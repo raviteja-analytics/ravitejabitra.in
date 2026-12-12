@@ -2533,10 +2533,10 @@ export default async function handler(req, res) {
       }
 
       const matchTag = compactPayload.matchedPantry
-        ? `📦 <b>Pantry Match:</b> ${compactPayload.brand && compactPayload.brand !== 'Whole Food' ? compactPayload.brand + ' ' : ''}${compactPayload.itemName}\n`
+        ? `📦 <b>Pantry Match:</b> ${formatBrandItem(compactPayload.brand, compactPayload.itemName)}\n`
         : `🤖 <b>AI Estimate</b> (Not in pantry)\n`;
 
-      const receipt = `⚡ <b>Logged: ${compactPayload.quantity} ${compactPayload.servingUnit} ${compactPayload.brand && compactPayload.brand !== 'Whole Food' ? compactPayload.brand + ' ' : ''}${compactPayload.itemName}</b>\n` +
+      const receipt = `⚡ <b>Logged: ${compactPayload.quantity} ${compactPayload.servingUnit} ${formatBrandItem(compactPayload.brand, compactPayload.itemName)}</b>\n` +
         matchTag + `\n` +
         `• 🥩 +<b>${compactPayload.protein}g</b> Protein • 🍞 +${compactPayload.carbs}g Carbs\n` +
         `• 🥑 +${compactPayload.fats}g Fat • 🍬 +${compactPayload.sugar}g Sugar • 🌾 +${compactPayload.fiber}g Fiber\n` +
@@ -2571,11 +2571,11 @@ export default async function handler(req, res) {
     }
 
     const matchTag = compactPayload.matchedPantry
-      ? `📦 <b>Pantry Match:</b> ${compactPayload.brand && compactPayload.brand !== 'Whole Food' ? compactPayload.brand + ' ' : ''}${compactPayload.itemName}\n`
+      ? `📦 <b>Pantry Match:</b> ${formatBrandItem(compactPayload.brand, compactPayload.itemName)}\n`
       : `🤖 <b>AI Estimate</b> (Not in pantry)\n`;
 
     const previewMsg = `🍽️ <b>Nutrition Analysis:</b>\n` +
-      `<b>${compactPayload.quantity} ${compactPayload.servingUnit} ${compactPayload.brand && compactPayload.brand !== 'Whole Food' ? compactPayload.brand + ' ' : ''}${compactPayload.itemName}</b>\n` +
+      `<b>${compactPayload.quantity} ${compactPayload.servingUnit} ${formatBrandItem(compactPayload.brand, compactPayload.itemName)}</b>\n` +
       matchTag + `\n` +
       `• 🥩 <b>Protein:</b> <b>${compactPayload.protein}g</b> • 🍞 <b>Carbs:</b> ${compactPayload.carbs}g\n` +
       `• 🥑 <b>Fats:</b> ${compactPayload.fats}g • 🍬 <b>Sugar:</b> ${compactPayload.sugar}g • 🌾 <b>Fiber:</b> ${compactPayload.fiber}g\n` +
