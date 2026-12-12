@@ -65,7 +65,8 @@ export default function ShoesPage() {
   }, []);
 
   const totalKm = Math.round(shoes.reduce((s, sh) => s + (Number(sh.total_distance_km) || 0), 0) * 10) / 10;
-  const totalRuns = shoes.reduce((s, sh) => s + (Number(sh.entries_count) || 0), 0);
+  const totalGoalKm = shoes.reduce((s, sh) => s + (Number(sh.goal_km) || 700), 0);
+  const totalRemainingKm = Math.max(0, Math.round((totalGoalKm - totalKm) * 10) / 10);
 
   return (
     <motion.div
@@ -114,9 +115,9 @@ export default function ShoesPage() {
           </div>
         </div>
         <div className="p-5 rounded-3xl bg-white/80 dark:bg-neutral-900/60 border border-black/[0.06] dark:border-white/[0.08] backdrop-blur-xl">
-          <div className="text-[11px] font-mono uppercase text-neutral-500">Logged Sessions</div>
+          <div className="text-[11px] font-mono uppercase text-neutral-500">Remaining Lifespan</div>
           <div className="text-2xl font-black font-mono text-emerald-500 mt-1">
-            {totalRuns} Runs
+            {totalRemainingKm.toFixed(1)} km
           </div>
         </div>
       </div>
@@ -244,7 +245,7 @@ export default function ShoesPage() {
                     <Gauge className="w-3.5 h-3.5 text-rose-500" />
                     <span>{remaining} km left</span>
                   </span>
-                  <span>{shoe.entries_count || 0} logged</span>
+                  <span>Goal: {goal} km</span>
                 </div>
               </div>
             </div>
